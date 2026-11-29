@@ -3273,7 +3273,8 @@
             if(!quizData.length||!currentUser||!activeQuizRoundId)return;
             try {
                 const answers=quizData.map((q,i)=>quizAnswerValue(i));
-                localStorage.setItem(quizDraftKey(),JSON.stringify({answers,questions:quizData.map(q=>String(q.question||''))}));
+                const selections=quizData.map((q,i)=>Array.from(document.querySelectorAll('input[name="q'+(i+1)+'"]:checked')).map(el=>el.value));
+                localStorage.setItem(quizDraftKey(),JSON.stringify({answers,selections,questions:quizData.map(q=>String(q.question||''))}));
             }catch(err){console.warn('考卷暫存失敗',err);}
             quizUpdateProgress();
         }
@@ -3286,7 +3287,7 @@
                     if(!answer||answer==='未作答')return;
                     const field=document.getElementById('q'+(i+1)+'-input');
                     if(field){field.value=answer;return;}
-                    const chosen=String(answer).split(', ').map(v=>v.trim());
+                    const chosen=Array.isArray(draft.selections?.[i])?draft.selections[i]:String(answer).split(', ').map(v=>v.trim());
                     document.querySelectorAll('input[name="q'+(i+1)+'"]').forEach(input=>{
                         input.checked=chosen.includes(input.value);
                     });
@@ -3401,12 +3402,16 @@
             return 'quiz_pending_'+[roundId,currentUser.group,currentUser.name].map(encodeURIComponent).join('_');
         }
         async function quizCheckReceipt(payload) {
+            const controller=new AbortController();
+            const timer=setTimeout(()=>controller.abort(),12000);
+            try {
             const url=APPS_SCRIPT_URL+'?action=getQuizReceipt&submissionId='+encodeURIComponent(payload.submissionId);
-            const response=await fetch(url);
+            const response=await fetch(url,{signal:controller.signal});
             if(!response.ok)throw Error('無法查詢收件狀態');
             const data=await response.json();
             if(!data.success)throw Error(data.error||'無法查詢收件狀態');
             return data;
+            } finally {clearTimeout(timer);}
         }
         async function quizRecoverPending(roundId) {
             const key=quizPendingKey(roundId);
@@ -3415,9 +3420,13 @@
             const payload=JSON.parse(saved);
             let result=await quizCheckReceipt(payload);
             if(!result.received) {
-                const res=await fetch(APPS_SCRIPT_URL,{method:'POST',body:JSON.stringify(payload)});
-                if(!res.ok)throw Error('待送考卷尚未成功傳送');
-                result=await res.json();
+                const controller=new AbortController();
+                const timer=setTimeout(()=>controller.abort(),45000);
+                try {
+                    const res=await fetch(APPS_SCRIPT_URL,{method:'POST',body:JSON.stringify(payload),signal:controller.signal});
+                    if(!res.ok)throw Error('待送考卷尚未成功傳送');
+                    result=await res.json();
+                } finally {clearTimeout(timer);}
                 if(!result.success||!result.received)throw Error(result.error||'待送考卷尚未成功傳送');
             }
             localStorage.removeItem(key);
@@ -3455,11 +3464,11 @@
                     localStorage.setItem(key,JSON.stringify(payload));
                 }
                 const controller=new AbortController();
-                timeoutId=setTimeout(()=>controller.abort(),45000);
                 // Check if an earlier timed-out request already reached the server.
                 let prior={received:false};
                 try { prior=await quizCheckReceipt(payload); }
                 catch(checkError) { console.warn('收件狀態查詢失敗，將以相同提交編號重試',checkError); }
+                timeoutId=setTimeout(()=>controller.abort(),45000);
                 const res=prior.received?null:await fetch(APPS_SCRIPT_URL,{method:'POST',body:JSON.stringify(payload),signal:controller.signal});
                 if(res&&!res.ok)throw Error('伺服器連線失敗（HTTP '+res.status+'）');
                 const result=prior.received?prior:await res.json();
