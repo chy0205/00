@@ -709,7 +709,9 @@ function quizGrade_(p) {
 }
 
 function handleSubmitQuiz(p, trustedReceipt) {
-  const monthStr = Utilities.formatDate(new Date(), "GMT+8", "yyyy/MM");
+  const receivedAt = trustedReceipt && p.receivedAt ? new Date(p.receivedAt) : new Date();
+  const submittedAt = isNaN(receivedAt.getTime()) ? new Date() : receivedAt;
+  const monthStr = Utilities.formatDate(submittedAt, "GMT+8", "yyyy/MM");
   const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
   const sheetName = '結果' + monthStr;
   let sheet = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
@@ -742,7 +744,7 @@ function handleSubmitQuiz(p, trustedReceipt) {
 
   const finalHeaders = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
   const rowData = new Array(finalHeaders.length).fill('');
-  rowData[0] = new Date();
+  rowData[0] = submittedAt;
   rowData[1] = p.group; rowData[2] = p.name; rowData[3] = p.quizType; rowData[4] = score; rowData[5] = JSON.stringify(details);
   rowData[finalHeaders.indexOf('測驗梯次編號')] = roundId;
   rowData[finalHeaders.indexOf('提交編號')] = String(p.submissionId||'');
@@ -1347,8 +1349,9 @@ function quizOfficialById_(id) {
 function quizFinalize_(record) {
   if(!record)throw Error('找不到考卷備份');
   if(String(record.data[7])==='已完成')return;
-  const p=JSON.parse(String(record.data[8]));
   try {
+    const p=JSON.parse(String(record.data[8]));
+    p.receivedAt=record.data[0] instanceof Date?record.data[0].toISOString():String(record.data[0]);
     if(!quizOfficialById_(p.submissionId)) {
       const result=handleSubmitQuiz(p,true);
       if(result.status!=='success')throw Error(result.error||'成績寫入失敗');
