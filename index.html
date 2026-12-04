@@ -1130,15 +1130,21 @@
                             class="hidden text-xs p-1 border border-slate-200 rounded-lg outline-none text-indigo-600 bg-white shadow-sm font-bold"></select>
                     </div>
                     <div class="flex gap-3">
-                        <button onclick="downloadChart()" class="text-indigo-500 text-[10px] font-black">📥
+                        <button id="bonus-download" onclick="downloadChart()" class="text-indigo-500 text-[10px] font-black">📥
                             下載長條圖</button>
+                        <button id="bonus-settings" class="hidden text-indigo-500 text-[10px] font-black" onclick="openBonusGroups()">⚙️ 組別設定</button>
                         <button onclick="loadBonusStats()" class="text-amber-500 text-[10px] font-black">🔄
                             刷新圖表</button>
                     </div>
                 </div>
-                <div class="h-64 w-full">
-                    <canvas id="bonusChart"></canvas>
+                <div id="bonus-group-panel" class="hidden mb-4 p-3 border rounded-xl">
+                    <div class="flex flex-wrap gap-3 mb-3"><button onclick="setBonusChecks(true)">全選</button><button onclick="setBonusChecks(false)">取消全選</button></div>
+                    <div id="bonus-group-list" class="grid grid-cols-2 sm:grid-cols-3 gap-2"></div>
+                    <div class="flex gap-3 mt-3"><button id="bonus-save" class="bg-indigo-600 text-white rounded-lg px-3 py-2" onclick="saveBonusGroups()">儲存顯示組別</button><button onclick="document.getElementById('bonus-group-panel').classList.add('hidden')">取消</button></div>
                 </div>
+                <div class="overflow-x-auto"><div id="bonus-chart-wrap" class="h-64 w-full">
+                    <canvas id="bonusChart"></canvas>
+                </div></div>
             </div>
 
             <div class="mb-4 px-2 flex justify-between items-center flex-wrap gap-2">
@@ -2014,8 +2020,8 @@
                     }
                     document.getElementById('quiz-config-container').classList.remove('hidden');
                     loadQuizConfigs();
-                    loadBonusStats(); // 載入加分統計
-                }
+                    }
+                if (isAdminOrTeacher || isLeader) loadBonusStats(); // 載入加分統計
 
                 if (homeworkConfigResult.success && homeworkReportSelect) {
                     const currentHwTopic = homeworkReportSelect.value;
@@ -2166,19 +2172,47 @@
             } catch (e) { toast("連線異常", true); }
         }
 
-        let bonusChartInstance = null;
+        let bonusChartInstance = null, bonusGroups=[], bonusSelected=[], bonusRequest=0;
+        function bonusCanView(){return quizCanManage()||['LEADER','組長'].includes(String(currentUser?.role||'').trim().toUpperCase());}
+        function bonusColor(g){
+            const fixed=new Map(Object.entries({'第一組':'#86efac','第二組':'#f472b6','第三組':'#fbbf24','第四組':'#60a5fa','第五組':'#f87171','第六組':'#67e8f9','第七組':'#a78bfa','馬來西亞':'#fb923c'}));
+            if(fixed.has(g))return fixed.get(g);
+            let h=2166136261;for(const c of g)h=Math.imul(h^c.codePointAt(0),16777619);
+            return 'hsl('+((h>>>0)%360)+', 68%, '+(52+((h>>>9)%17))+'%)';
+        }
+        function openBonusGroups(){
+            if(!v3IsAdmin())return;
+            const list=document.getElementById('bonus-group-list');list.replaceChildren();
+            bonusGroups.forEach(g=>{const label=document.createElement('label'),input=document.createElement('input');input.type='checkbox';input.value=g;input.checked=bonusSelected.includes(g);label.className='flex gap-2 items-center';label.append(input,document.createTextNode(g));list.append(label);});
+            document.getElementById('bonus-group-panel').classList.remove('hidden');
+        }
+        function setBonusChecks(v){if(v3IsAdmin())document.querySelectorAll('#bonus-group-list input').forEach(el=>el.checked=v);}
+        async function saveBonusGroups(){
+            if(!v3IsAdmin())return;
+            const groups=[...document.querySelectorAll('#bonus-group-list input:checked')].map(el=>el.value);
+            if(!groups.length)return toast('請至少選擇一個組別',true);
+            const btn=document.getElementById('bonus-save');btn.disabled=true;
+            try{const res=await fetch(APPS_SCRIPT_URL,{method:'POST',body:JSON.stringify({action:'saveBonusGroups',groups})});const r=await res.json();if(!r.success)throw Error(r.error||'儲存失敗');document.getElementById('bonus-group-panel').classList.add('hidden');await loadBonusStats(document.getElementById('bonus-sheet-select').value);toast('組別設定已儲存');}catch(e){toast(e.message,true);}finally{btn.disabled=false;}
+        }
         async function loadBonusStats(targetSheetName = "") {
             const canvas = document.getElementById('bonusChart');
-            if (!canvas) return;
+            if (!canvas || !bonusCanView()) return;
+            const request=++bonusRequest;
+            if(!quizCanManage())targetSheetName='';
+            document.getElementById('bonus-download').classList.toggle('hidden',!quizCanManage());
+            document.getElementById('bonus-settings').classList.add('hidden');
             try {
                 const url = targetSheetName ? `${APPS_SCRIPT_URL}?action=getBonusStats&sheetName=${encodeURIComponent(targetSheetName)}` : `${APPS_SCRIPT_URL}?action=getBonusStats`;
                 const res = await fetch(url);
                 const r = await res.json();
                 if (r.success) {
-                    document.getElementById('bonus-sheet-name').innerText = r.sheetName ? `當前列表：` : "尚未建立加分表";
+                    if(request!==bonusRequest)return;
+                    bonusGroups=r.allGroups||[];bonusSelected=r.labels||[];
+                    document.getElementById('bonus-settings').classList.toggle('hidden',!v3IsAdmin()||!r.allGroups);
+                    document.getElementById('bonus-sheet-name').innerText = r.sheetName ? '當前列表：'+(quizCanManage()?'':r.sheetName.replace('加分_','')) : '尚未建立加分表';
 
                     const select = document.getElementById('bonus-sheet-select');
-                    if (r.availableSheets && r.availableSheets.length > 0) {
+                    if (quizCanManage() && r.availableSheets && r.availableSheets.length > 0) {
                         select.classList.remove('hidden');
                         // 僅當選項不同或為空時重新生成，避免影響當前選定狀態
                         if (select.options.length !== r.availableSheets.length) {
@@ -2195,7 +2229,8 @@
                     }
 
                     const ctx = canvas.getContext('2d');
-                    const labels = r.labels;
+                    if(request!==bonusRequest)return;
+                    const labels = r.labels||[];
                     const latestValues = labels.map(l => r.latest[l] || 0);
                     const totalValues = labels.map(l => r.total[l] || 0);
 
@@ -2207,16 +2242,8 @@
                     if (bonusChartInstance) bonusChartInstance.destroy();
 
                     // 固定組別顏色 (對應 Dataset 1)
-                    const groupColors = [
-                        '#86efac', // 第一組 - 綠
-                        '#f472b6', // 第二組 - 桃紅
-                        '#fbbf24', // 第三組 - 橘
-                        '#60a5fa', // 第四組 - 藍
-                        '#f87171', // 第五組 - 紅
-                        '#67e8f9', // 第六組 - 淺藍
-                        '#a78bfa', // 第七組 - 紫
-                        '#fb923c'  // 馬來西亞 - 橘
-                    ];
+                    const groupColors = labels.map(bonusColor);
+                    document.getElementById('bonus-chart-wrap').style.minWidth=Math.max(0,labels.length*64)+'px';
 
                     bonusChartInstance = new Chart(ctx, {
                         type: 'bar',
@@ -2249,7 +2276,7 @@
                             plugins: {
                                 title: {
                                     display: true,
-                                    text: '崇華班第16期小組積分表',
+                                    text: '崇華班第17期小組積分表',
                                     font: { size: 16, weight: '900' },
                                     color: '#0f172a',
                                     padding: { top: 0, bottom: 20 }
@@ -2286,12 +2313,12 @@
                         }
                     });
                 }
-            } catch (e) { console.error("Load Bonus Stats Error:", e); }
+            } catch (e) { console.error("Load Bonus Stats Error:", e); toast("積分圖表讀取失敗",true); }
         }
 
         // 下載圖表功能
         function downloadChart() {
-            if (!bonusChartInstance) return;
+            if (!quizCanManage() || !bonusChartInstance) return;
             const link = document.createElement('a');
             link.download = `小組積分表_${new Date().toLocaleDateString()}.png`;
             link.href = bonusChartInstance.toBase64Image();
