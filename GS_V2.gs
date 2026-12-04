@@ -832,12 +832,13 @@ function v4QuizRound() {
 function v4QuizWindow(config) {
   const c=config['隨堂']||{};
   const parse=v=>{
+    if(v instanceof Date)return v.getTime();
     if(!v)return NaN;
-    const m=String(v).trim().match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})[ T](\d{1,2}):(\d{1,2})/);
-    return m?new Date(+m[1],+m[2]-1,+m[3],+m[4],+m[5]).getTime():NaN;
+    const m=String(v).trim().match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})[ T](\d{1,2}):(\d{1,2})$/);
+    return m?Date.UTC(+m[1],+m[2]-1,+m[3],+m[4]-8,+m[5]):NaN;
   };
   const now=Date.now(),start=parse(c.start),end=parse(c.end);
-  return Number.isFinite(start)&&Number.isFinite(end)&&now>=start&&now<=end;
+  return Number.isFinite(start)&&Number.isFinite(end)&&end>start&&now>=start&&now<end;
 }
 function v4QuizSubmitted(group,name,roundId) {
   const ss=SpreadsheetApp.openById(SPREADSHEET_ID);
@@ -855,6 +856,7 @@ function handleUpdateConfig(configStr) {
   const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
   const sheet = ss.getSheetByName('Config') || ss.insertSheet('Config');
   const updates = JSON.parse(configStr);
+  if(sheet.getLastRow()===0)sheet.appendRow(['項目','開始','結束']);
   const data = sheet.getDataRange().getValues();
   for (let key in updates) {
     let found = false;
