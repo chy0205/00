@@ -1398,8 +1398,14 @@ function v2Post(e) {
     if(action==='adminSyncABImport') {v2Require(user,['admin']);return JSONResponse(v3SyncImportAB());}
     if(['adminCreateUser','adminUpdateUser','adminResetUserPassword'].includes(action)) return JSONResponse(v3AdminUserMutation(p,user));
     const admin=['admin'],staff=['admin','teacher'],lead=['admin','teacher','leader'];
-    const permissions={updateConfig:admin,updateAnnouncement:[...staff,'publisher'],updateHomeworkSettings:staff,createBonusSheet:admin,addBonusPoints:lead,uploadFile:['admin','teacher','leader','publisher','student'],saveTransferRecord:['admin','teacher','leader','publisher','student'],signIn:lead};
+    const permissions={updateConfig:staff,updateAnnouncement:[...staff,'publisher'],updateHomeworkSettings:staff,createBonusSheet:admin,addBonusPoints:lead,uploadFile:['admin','teacher','leader','publisher','student'],saveTransferRecord:['admin','teacher','leader','publisher','student'],signIn:lead};
     if(permissions[action] && action!=='signIn') v2Require(user,permissions[action]);
+    if(action==='updateConfig' && user.level==='teacher') {
+      const config=JSON.parse(p.config);
+      const allowed=['隨堂','論語','性理','道德經','六祖'];
+      if(!config || typeof config!=='object' || Array.isArray(config) || Object.keys(config).some(k=>!allowed.includes(k)))
+        throw Error('老師僅可修改測驗時段，其他系統設定限管理員');
+    }
     if(action==='signIn') return JSONResponse(v2SignIn(p,user));
     if(action==='addBonusPoints' && user.level==='leader' && String(p.group)!==user.group) throw Error('組長只能為自己組別加分');
     if(['submitHomework','submitQuiz'].includes(action)) {
