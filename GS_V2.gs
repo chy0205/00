@@ -465,63 +465,38 @@ function handleAddBonusPoints(data) {
   return { success: true };
 }
 
-function getBonusStats(targetSheetName) {
-  const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
-  const sheets = ss.getSheets();
-  const bonusSheets = sheets
-    .filter(s => s.getName().indexOf('加分_') === 0)
-    .sort((a, b) => b.getName().localeCompare(a.getName()));
-    
-  const groups = ["第一組", "第二組", "第三組", "第四組", "第五組", "第六組", "第七組", "馬來西亞"];
-  const sheetStats = {};
-  const totalStats = {};
-  
-  // 初始化數據
-  groups.forEach(g => {
-    sheetStats[g] = 0;
-    totalStats[g] = 0;
-  });
-
-  const availableSheets = bonusSheets.map(s => s.getName());
-
-  if (bonusSheets.length === 0) return { success: true, latest: sheetStats, total: totalStats, sheetName: "", availableSheets: [] };
-
-  // 1. 單表數據 (預設最新，若傳入指定名稱則使用該表)
-  let targetSheet = bonusSheets[0];
-  if (targetSheetName) {
-    const found = bonusSheets.find(s => s.getName() === targetSheetName);
-    if (found) targetSheet = found;
-  }
-  
-  const sheetData = targetSheet.getDataRange().getValues();
-  if (sheetData.length > 1) {
-    sheetData.slice(1).forEach(row => {
-      const group = row[1] ? row[1].toString().trim() : "";
-      const pts = parseFloat(row[3]) || 0;
-      if (groups.indexOf(group) !== -1) sheetStats[group] += pts;
-    });
-  }
-
-  // 2. 總累積數據 (掃描所有加分表)
-  bonusSheets.forEach(s => {
-    const d = s.getDataRange().getValues();
-    if (d.length > 1) {
-      d.slice(1).forEach(row => {
-        const group = row[1] ? row[1].toString().trim() : "";
-        const pts = parseFloat(row[3]) || 0;
-        if (groups.indexOf(group) !== -1) totalStats[group] += pts;
-      });
-    }
-  });
-
-  return { 
-    success: true, 
-    latest: sheetStats, // 維持 latest 鍵名避免改動太多前端
-    total: totalStats, 
-    sheetName: targetSheet.getName(),
-    availableSheets: availableSheets,
-    labels: groups
-  };
+const BONUS_DEFAULT_GROUPS = ["第一組","第二組","第三組","第四組","第五組","第六組","第七組","馬來西亞"];
+function bonusGroupSettings_(groups) {
+  const raw=PropertiesService.getScriptProperties().getProperty('BONUS_VISIBLE_GROUPS');
+  const selected=raw===null?BONUS_DEFAULT_GROUPS:JSON.parse(raw);
+  return groups.filter(g=>selected.includes(g));
+}
+function getBonusStats(targetSheetName, admin) {
+  const ss=SpreadsheetApp.openById(SPREADSHEET_ID);
+  const sheets=ss.getSheets().filter(s=>s.getName().indexOf('加分_')===0).sort((a,b)=>b.getName().localeCompare(a.getName()));
+  const roster=getTeamsData();
+  if(!roster.success) throw Error(roster.error||'無法讀取組別');
+  const groups=new Set([...BONUS_DEFAULT_GROUPS,...Object.keys(roster.data)]);
+  const target=sheets.find(s=>s.getName()===targetSheetName)||sheets[0];
+  const latest=Object.create(null),total=Object.create(null);
+  sheets.forEach(s=>s.getDataRange().getValues().slice(1).forEach(row=>{
+    const g=String(row[1]||'').trim(), pts=parseFloat(row[3])||0;
+    if(!g)return;
+    groups.add(g);total[g]=(total[g]||0)+pts;
+    if(s===target)latest[g]=(latest[g]||0)+pts;
+  }));
+  const all=[...groups].sort((a,b)=>a.localeCompare(b,'zh-Hant',{numeric:true}));
+  const order=['第一組','第二組','第三組','第四組','第五組','第六組','第七組','第八組','第九組','第十組','孟加拉','德國','印尼','馬來西亞','神州','主領班','特助'];
+  all.sort((a,b)=>(order.includes(a)?order.indexOf(a):999)-(order.includes(b)?order.indexOf(b):999));
+  const labels=bonusGroupSettings_(all);
+  return {success:true,labels,latest:Object.fromEntries(labels.map(g=>[g,latest[g]||0])),total:Object.fromEntries(labels.map(g=>[g,total[g]||0])),sheetName:target?target.getName():'',availableSheets:sheets.map(s=>s.getName()),...(admin?{allGroups:all}:{})};
+}
+function saveBonusGroups_(groups) {
+  if(!Array.isArray(groups)||!groups.length||groups.some(g=>typeof g!=='string'))throw Error('請至少選擇一個組別');
+  const all=getBonusStats('',true).allGroups;
+  if(groups.some(g=>!all.includes(g)))throw Error('組別已更新，請重新整理');
+  PropertiesService.getScriptProperties().setProperty('BONUS_VISIBLE_GROUPS',JSON.stringify([...new Set(groups)]));
+  return {success:true};
 }
 
 // ==========================================
@@ -1237,7 +1212,12 @@ function v2Get(e) {
         return JSONResponse(report);
       }
     }
-    if(action==='getBonusStats') v2Require(session,['admin','teacher','leader']);
+    if(action==='getBonusStats') {
+      v2Require(session,['admin','teacher','leader']);
+      const result=getBonusStats(session.level==='leader'?'':p.sheetName,session.level==='admin');
+      if(session.level==='leader')result.availableSheets=[];
+      return JSONResponse(result);
+    }
     // 測驗開放時間由所有已登入使用者共用；不能只允許管理員讀取 Config。
     if(action==='getRegionReport') v2Require(session,['admin','teacher']);
     if(action==='getConfig') v2Require(session,['admin','teacher','leader','student','publisher']);
@@ -1393,6 +1373,7 @@ function v2Post(e) {
     if(action==='login') return JSONResponse(v2Login(p));
     if(action==='register') return JSONResponse(v2Register(p));
     const user=v2Session(p.token);
+    if(action==='saveBonusGroups') {v2Require(user,['admin']);return JSONResponse(v2WithLock(()=>saveBonusGroups_(p.groups)));}
     if(action==='receiveQuiz') return JSONResponse(v2WithLock(()=>quizReceive_(p,user)));
     if(action==='retryQuizReceipt') return JSONResponse(v2WithLock(()=>quizReceive_(p,user)));
     if(action==='adminSyncABImport') {v2Require(user,['admin']);return JSONResponse(v3SyncImportAB());}
