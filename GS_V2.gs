@@ -988,8 +988,22 @@ function v2Find(group,name) {
   return i<0?null:{sheet:sh,row:i+1,data:values[i],source:'sheet'};
 }
 
-function v2Issue(user) {
-  const payload=v2B64(v2Bytes(JSON.stringify({g:String(user.group),n:String(user.name),exp:Math.floor(Date.now()/1000)+V2_SESSION_SECONDS})));
+function v5PasswordStamp_(stored) {
+  return v2B64(Utilities.computeHmacSha256Signature(String(stored),v2Secret()));
+}
+function v5RevokedKey_(sid) { return 'V5_REVOKED_'+sid; }
+function v5Logout_(user) {
+  return v2WithLock(()=>{
+    const props=PropertiesService.getScriptProperties(), now=Math.floor(Date.now()/1000);
+    const all=props.getProperties();
+    Object.keys(all).filter(k=>k.startsWith('V5_REVOKED_') && Number(all[k])<=now).forEach(k=>props.deleteProperty(k));
+    props.setProperty(v5RevokedKey_(user.sid),String(user.exp));
+    logAction(user.name,user.group,'登出','登入憑證已撤銷',user.name);
+    return {success:true};
+  });
+}
+function v2Issue(user,stored) {
+  const payload=v2B64(v2Bytes(JSON.stringify({g:String(user.group),n:String(user.name),sid:Utilities.getUuid(),iat:Math.floor(Date.now()/1000),pwd:v5PasswordStamp_(stored),exp:Math.floor(Date.now()/1000)+(v2Role(user.role)==='admin'?7200:V2_SESSION_SECONDS)})));
   const sig=v2B64(Utilities.computeHmacSha256Signature(payload,v2Secret()));
   return payload+'.'+sig;
 }
@@ -999,10 +1013,13 @@ function v2Session(token) {
   const expected=v2B64(Utilities.computeHmacSha256Signature(parts[0],v2Secret()));
   if(!v2Compare(expected,parts[1])) throw Error('登入憑證無效');
   const payload=JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(parts[0])).getDataAsString());
-  if(!payload.exp || payload.exp<Math.floor(Date.now()/1000)) throw Error('登入已逾時，請重新登入');
+  if(!payload.sid || !payload.iat || !payload.pwd || !payload.exp || payload.exp<=Math.floor(Date.now()/1000)) throw Error('登入已逾時，請重新登入');
   const found=v2Find(payload.g,payload.n);
   if(!found || !found.data[2]) throw Error('使用者不存在或未註冊');
-  return {group:String(found.data[0]),name:String(found.data[1]),role:String(found.data[3]||'學員'),level:v2Role(found.data[3])};
+  if(PropertiesService.getScriptProperties().getProperty(v5RevokedKey_(payload.sid))) throw Error('登入已登出，請重新登入');
+  if(!v2Compare(payload.pwd,v5PasswordStamp_(found.data[2]))) throw Error('密碼已變更，請重新登入');
+  if(v2Role(found.data[3])==='admin' && payload.iat+7200<=Math.floor(Date.now()/1000)) throw Error('管理員登入已逾時，請重新登入');
+  return {group:String(found.data[0]),name:String(found.data[1]),role:String(found.data[3]||'學員'),level:v2Role(found.data[3]),sid:payload.sid,exp:payload.exp};
 }
 function v2Require(user,roles) { if(!roles.includes(user.level)) throw Error('權限不足，無法執行此操作'); }
 function v2Register(data) {
@@ -1029,8 +1046,18 @@ function v2Register(data) {
   } finally { lock.releaseLock(); }
 }
 function v2Login(data) {
+  // Initialize secret outside lock to avoid nested lock on first deployment.
+  v2Secret();
+  return v2WithLock(()=>v5LoginLocked_(data));
+}
+function v5LoginLocked_(data) {
   const u=v2Find(data.group,data.name);
   if(!u) return {success:false,error:'帳號或密碼錯誤'};
+  const key='V5_FAIL_'+v2B64(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,JSON.stringify([String(u.data[0]).trim(),String(u.data[1]).trim()])));
+  const props=PropertiesService.getScriptProperties(),now=Date.now();
+  let state=JSON.parse(props.getProperty(key)||'null');
+  if(!state || state.until<=now) state={count:0,until:now+300000};
+  if(state.count>=5) return {success:false,error:'登入失敗次數過多，請於 '+Math.ceil((state.until-now)/60000)+' 分鐘後再試'};
   const pw=String(data.password||''), stored=String(u.data[2]||'');
   // 保留原有 Users C 欄密碼格式，不自動轉換、不改寫。
   // 兼容先前測試版可能已產生的 v2$ 密碼紀錄。
@@ -1041,10 +1068,16 @@ function v2Login(data) {
   } else {
     valid=!!stored && v2Compare(stored,pw);
   }
-  if(!valid) return {success:false,error:'帳號或密碼錯誤'};
+  if(!valid) {
+    state.count++; if(state.count>=5) state.until=now+300000;
+    props.setProperty(key,JSON.stringify(state));
+    logAction(String(u.data[1]),String(u.data[0]),'登入失敗',state.count>=5?'暫時限制登入 5 分鐘':'密碼驗證失敗','系統');
+    return {success:false,error:state.count>=5?'登入失敗達 5 次，請於 5 分鐘後再試':'帳號或密碼錯誤'};
+  }
+  props.deleteProperty(key);
   const user={name:String(u.data[1]),group:String(u.data[0]),role:String(u.data[3]||'學員')};
   logAction(user.name,user.group,'登入','V2 登入成功',user.name);
-  return {success:true,...user,token:v2Issue(user)};
+  return {success:true,...user,token:v2Issue(user,stored)};
 }
 function v2WithLock(fn) {
   const lock=LockService.getScriptLock(); lock.waitLock(20000);
@@ -1173,6 +1206,7 @@ function v3AdminUserMutation(p,user) {
       if(password.length<8||password.length>128) throw Error('新密碼須為 8 至 128 字');
       const updated=existing.slice();
       updated[2]=v2Digest(password,Utilities.getUuid());
+      logAction(name,group,'密碼重設','原登入憑證將失效',user.name);
       updated[4]=updated[4]||new Date().toISOString();
       v3SaveUser(updated);
     } else throw Error('不支援的管理操作');
@@ -1370,9 +1404,11 @@ function quizRepairPending() {
 function v2Post(e) {
   try {
     const p=JSON.parse(e.postData.contents||'{}'),action=String(p.action||'');
+    if(action==='read') return v2Get({parameter:{...p.params,token:p.token}});
     if(action==='login') return JSONResponse(v2Login(p));
     if(action==='register') return JSONResponse(v2Register(p));
     const user=v2Session(p.token);
+    if(action==='logout') return JSONResponse(v5Logout_(user));
     if(action==='saveBonusGroups') {v2Require(user,['admin']);return JSONResponse(v2WithLock(()=>saveBonusGroups_(p.groups)));}
     if(action==='receiveQuiz') return JSONResponse(v2WithLock(()=>quizReceive_(p,user)));
     if(action==='retryQuizReceipt') return JSONResponse(v2WithLock(()=>quizReceive_(p,user)));
