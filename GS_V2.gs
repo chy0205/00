@@ -942,7 +942,7 @@ function getRegionReport() {
 // V2 安全與相容層：新增於原有後端，不刪除或清空任何既有工作表
 // ================================================================
 const V2_TZ = 'Asia/Taipei';
-const V2_SESSION_SECONDS = 8 * 60 * 60;
+const V2_SESSION_SECONDS = 3 * 60 * 60;
 const V2_ADMIN = ['ADMIN','管理員'];
 const V2_TEACHER = ['TEACHER','老師','教師'];
 const V2_LEADER = ['LEADER','組長'];
