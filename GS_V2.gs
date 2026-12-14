@@ -1002,8 +1002,8 @@ function v5Logout_(user) {
     return {success:true};
   });
 }
-function v2Issue(user,stored) {
-  const payload=v2B64(v2Bytes(JSON.stringify({g:String(user.group),n:String(user.name),sid:Utilities.getUuid(),iat:Math.floor(Date.now()/1000),pwd:v5PasswordStamp_(stored),exp:Math.floor(Date.now()/1000)+(v2Role(user.role)==='admin'?7200:V2_SESSION_SECONDS)})));
+function v2Issue(user,stored,lineBinding) {
+  const payload=v2B64(v2Bytes(JSON.stringify({g:String(user.group),n:String(user.name),sid:Utilities.getUuid(),iat:Math.floor(Date.now()/1000),pwd:v5PasswordStamp_(stored),line:lineBinding||null,exp:Math.floor(Date.now()/1000)+(v2Role(user.role)==='admin'?7200:V2_SESSION_SECONDS)})));
   const sig=v2B64(Utilities.computeHmacSha256Signature(payload,v2Secret()));
   return payload+'.'+sig;
 }
@@ -1018,6 +1018,10 @@ function v2Session(token) {
   if(!found || !found.data[2]) throw Error('使用者不存在或未註冊');
   if(PropertiesService.getScriptProperties().getProperty(v5RevokedKey_(payload.sid))) throw Error('登入已登出，請重新登入');
   if(!v2Compare(payload.pwd,v5PasswordStamp_(found.data[2]))) throw Error('密碼已變更，請重新登入');
+  if(payload.line) {
+    const binding=JSON.parse(PropertiesService.getScriptProperties().getProperty(payload.line.key)||'null');
+    if(!binding || binding.id!==payload.line.id || binding.group!==String(found.data[0]) || binding.name!==String(found.data[1])) throw Error('LINE 綁定已解除，請重新登入');
+  }
   if(v2Role(found.data[3])==='admin' && payload.iat+7200<=Math.floor(Date.now()/1000)) throw Error('管理員登入已逾時，請重新登入');
   return {group:String(found.data[0]),name:String(found.data[1]),role:String(found.data[3]||'學員'),level:v2Role(found.data[3]),sid:payload.sid,exp:payload.exp};
 }
@@ -1103,7 +1107,8 @@ function v3UserPublic(r) {
 function v3AdminUsersList(user) {
   v2Require(user,['admin']);
   if(!v3UsersEnabled()) throw Error('請先完成 USERS 遷移，才能使用帳號管理');
-  return {success:true,data:v3AllUsers().map(v3UserPublic).sort((a,b)=>a.group.localeCompare(b.group,'zh-Hant')||a.name.localeCompare(b.name,'zh-Hant'))};
+  const bound=new Set(lineBindings_().map(b=>JSON.stringify([b.group,b.name])));
+  return {success:true,data:v3AllUsers().map(v3UserPublic).map(u=>({...u,lineBound:bound.has(JSON.stringify([u.group,u.name]))})).sort((a,b)=>a.group.localeCompare(b.group,'zh-Hant')||a.name.localeCompare(b.name,'zh-Hant'))};
 }
 // V3.3：USERS/Users A、B 欄增量同步。C/D/E 永不讀取或覆寫。
 // 同步只新增 GS 中不存在的 (組別,姓名)；既有記錄完全不變。
@@ -1199,7 +1204,10 @@ function v3AdminUserMutation(p,user) {
       if((oldGroup!==group||oldName!==name)&&existing) throw Error('新組別與姓名已有帳號');
       const updated=old.slice();updated[0]=group;updated[1]=name;updated[3]=role;
       v3SaveUser(updated);
-      if(oldGroup!==group||oldName!==name) props.deleteProperty(v3UserKey(oldGroup,oldName));
+      if(oldGroup!==group||oldName!==name) {
+        lineUnbind_(oldGroup,oldName,user);
+        props.deleteProperty(v3UserKey(oldGroup,oldName));
+      }
     } else if(action==='adminResetUserPassword') {
       if(!existing) throw Error('找不到使用者');
       const password=String(p.password||'');
@@ -1407,8 +1415,14 @@ function v2Post(e) {
     if(action==='read') return v2Get({parameter:{...p.params,token:p.token}});
     if(action==='login') return JSONResponse(v2Login(p));
     if(action==='register') return JSONResponse(v2Register(p));
+    if(action==='lineStart') return JSONResponse(lineStart_());
+    if(action==='lineCallback') return JSONResponse(lineCallback_(p));
+    if(action==='lineBind') return JSONResponse(lineBind_(p));
     const user=v2Session(p.token);
     if(action==='logout') return JSONResponse(v5Logout_(user));
+    if(action==='lineStatus') return JSONResponse({success:true,bound:!!lineFindAccount_(user.group,user.name)});
+    if(action==='lineUnbind') return JSONResponse(v2WithLock(()=>lineUnbind_(user.group,user.name,user)));
+    if(action==='adminLineUnbind') {v2Require(user,['admin']);return JSONResponse(v2WithLock(()=>lineUnbind_(String(p.group),String(p.name),user)));}
     if(action==='saveBonusGroups') {v2Require(user,['admin']);return JSONResponse(v2WithLock(()=>saveBonusGroups_(p.groups)));}
     if(action==='receiveQuiz') return JSONResponse(v2WithLock(()=>quizReceive_(p,user)));
     if(action==='retryQuizReceipt') return JSONResponse(v2WithLock(()=>quizReceive_(p,user)));
@@ -1442,3 +1456,90 @@ function v2Post(e) {
 }
 function doGet(e) {return v2Get(e);}
 function doPost(e) {return v2Post(e);}
+
+// LINE Login 2.1 — 00 only. No provider access tokens or secrets persisted in browser.
+const LINE_REDIRECT_='https://chy0205.github.io/00/';
+const LINE_BIND_PREFIX_='V6_LINE_BIND_';
+function lineConfig_(){
+  const p=PropertiesService.getScriptProperties();
+  const id=p.getProperty('LINE_CHANNEL_ID'),secret=p.getProperty('LINE_CHANNEL_SECRET');
+  if(!id||!secret)throw Error('LINE 登入尚未設定');
+  return {id,secret};
+}
+function lineRandom_(){return Utilities.getUuid().replace(/-/g,'')+Utilities.getUuid().replace(/-/g,'');}
+function lineHash_(s){return v2B64(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,s));}
+function lineStart_(){
+  const cfg=lineConfig_(),state=lineRandom_(),nonce=lineRandom_(),verifier=lineRandom_();
+  CacheService.getScriptCache().put('LINE_STATE_'+state,JSON.stringify({nonce,verifier}),600);
+  const args={response_type:'code',client_id:cfg.id,redirect_uri:LINE_REDIRECT_,state,scope:'openid',nonce,code_challenge:lineHash_(verifier),code_challenge_method:'S256'};
+  return {success:true,state,url:'https://access.line.me/oauth2/v2.1/authorize?'+Object.keys(args).map(k=>k+'='+encodeURIComponent(args[k])).join('&')};
+}
+function lineTake_(prefix,key){
+  if(!/^[a-f0-9]{64}$/.test(String(key)))throw Error('LINE 驗證資料無效');
+  return v2WithLock(()=>{
+    const cache=CacheService.getScriptCache(),k=prefix+key,raw=cache.get(k);
+    if(!raw)throw Error('LINE 驗證已逾時或已使用，請重新登入');
+    cache.remove(k);return JSON.parse(raw);
+  });
+}
+function lineProviderPost_(url,payload){
+  const r=UrlFetchApp.fetch(url,{method:'post',payload,muteHttpExceptions:true});
+  if(r.getResponseCode()!==200)throw Error('LINE 驗證失敗，請重新登入');
+  return JSON.parse(r.getContentText());
+}
+function lineBindings_(){
+  const all=PropertiesService.getScriptProperties().getProperties();
+  return Object.keys(all).filter(k=>k.startsWith(LINE_BIND_PREFIX_)).map(k=>({...JSON.parse(all[k]),key:k}));
+}
+function lineFindAccount_(group,name){return lineBindings_().find(b=>b.group===group&&b.name===name);}
+function lineLoginResult_(b){
+  const u=v2Find(b.group,b.name);
+  if(!u||!u.data[2])throw Error('原帳號不存在或尚未註冊');
+  const user={group:String(u.data[0]),name:String(u.data[1]),role:String(u.data[3]||'學員')};
+  return {success:true,...user,token:v2Issue(user,u.data[2],{key:b.key,id:b.id})};
+}
+function lineCallback_(p){
+  const cfg=lineConfig_(),flow=lineTake_('LINE_STATE_',p.state);
+  if(typeof p.code!=='string'||!p.code||p.code.length>2048)throw Error('LINE 授權碼無效');
+  const token=lineProviderPost_('https://api.line.me/oauth2/v2.1/token',{grant_type:'authorization_code',code:p.code,redirect_uri:LINE_REDIRECT_,client_id:cfg.id,client_secret:cfg.secret,code_verifier:flow.verifier});
+  if(!token.id_token)throw Error('LINE 未回傳身分憑證');
+  const verified=lineProviderPost_('https://api.line.me/oauth2/v2.1/verify',{id_token:token.id_token,client_id:cfg.id,nonce:flow.nonce});
+  if(verified.iss!=='https://access.line.me'||String(verified.aud)!==cfg.id||verified.nonce!==flow.nonce||!verified.sub||Number(verified.exp)<=Date.now()/1000)throw Error('LINE 身分驗證失敗');
+  const key=LINE_BIND_PREFIX_+lineHash_(cfg.id+':'+verified.sub);
+  v2Secret();
+  const result=v2WithLock(()=>{
+    const b=JSON.parse(PropertiesService.getScriptProperties().getProperty(key)||'null');
+    if(b)return lineLoginResult_({...b,key});
+    const ticket=lineRandom_();
+    CacheService.getScriptCache().put('LINE_TICKET_'+ticket,JSON.stringify({key}),600);
+    return {success:true,needsBinding:true,ticket};
+  });
+  if(!result.needsBinding)logAction(result.name,result.group,'LINE 登入','LINE 身分驗證成功',result.name);
+  return result;
+}
+function lineBind_(p){
+  if(!/^[a-f0-9]{64}$/.test(String(p.ticket)))throw Error('請重新進行 LINE 授權');
+  v2Secret();
+  const result=v2WithLock(()=>{
+    const cache=CacheService.getScriptCache(),tk='LINE_TICKET_'+p.ticket,raw=cache.get(tk);
+    if(!raw)throw Error('LINE 綁定已逾時，請重新授權');
+    const {key}=JSON.parse(raw),props=PropertiesService.getScriptProperties();
+    if(props.getProperty(key))throw Error('此 LINE 帳號已綁定');
+    const login=v5LoginLocked_(p);
+    if(!login.success)return login;
+    if(lineFindAccount_(login.group,login.name))throw Error('原帳號已綁定 LINE，請先解除');
+    const b={group:login.group,name:login.name,id:lineRandom_()};
+    props.setProperty(key,JSON.stringify(b));cache.remove(tk);
+    return lineLoginResult_({...b,key});
+  });
+  if(result.success)logAction(result.name,result.group,'LINE 綁定','原帳號驗證成功',result.name);
+  return result;
+}
+function lineUnbind_(group,name,operator){
+  const b=lineFindAccount_(group,name);
+  if(b){
+    PropertiesService.getScriptProperties().deleteProperty(b.key);
+    logAction(name,group,'LINE 解除綁定','LINE 登入憑證失效',operator.name);
+  }
+  return {success:true};
+}
