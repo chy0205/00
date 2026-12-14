@@ -1790,7 +1790,12 @@
             const btn=document.getElementById('line-login-btn');btn.disabled=true;
             try {
                 await new Promise(resolve=>setTimeout(resolve,Math.random()*900));
+                for(let i=localStorage.length-1;i>=0;i--){
+                    const k=localStorage.key(i);
+                    if(k&&k.startsWith('sh_line_state_')&&Number(localStorage.getItem(k))<=Date.now())localStorage.removeItem(k);
+                }
                 const r=await linePost({action:'lineStart'});
+                localStorage.setItem('sh_line_state_'+r.state,String(Date.now()+600000));
                 sessionStorage.setItem('sh_line_state',r.state);
                 location.assign(r.url);
             } catch(e){toast(e.message,true);lineBusy=false;btn.disabled=false;}
@@ -1798,10 +1803,14 @@
         async function lineReturn() {
             const q=new URLSearchParams(location.search);
             if(!q.has('code')&&!q.has('error'))return false;
-            const expected=sessionStorage.getItem('sh_line_state');
+            const returned=q.get('state')||'';
+            const key='sh_line_state_'+returned;
+            const expiry=Number(localStorage.getItem(key)||0);
+            const expected=/^[a-f0-9]{64}$/.test(returned)&&expiry>Date.now()?returned:null;
+            localStorage.removeItem(key);
             sessionStorage.removeItem('sh_line_state');
             history.replaceState(null,'',location.pathname+location.hash);
-            if(!expected||q.get('state')!==expected){toast('LINE 授權狀態不符，請重新登入',true);return false;}
+            if(!expected||q.get('state')!==expected){toast('LINE 授權狀態不符，請直接在 Safari 開啟網站並重新登入',true);return false;}
             if(q.has('error')){toast('LINE 授權已取消或失敗',true);return false;}
             lineBusy=true;
             const btn=document.getElementById('line-login-btn');btn.disabled=true;
