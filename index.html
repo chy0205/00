@@ -1797,7 +1797,10 @@
                 const r=await linePost({action:'lineStart'});
                 localStorage.setItem('sh_line_state_'+r.state,String(Date.now()+600000));
                 sessionStorage.setItem('sh_line_state',r.state);
-                location.assign(r.url);
+                const authorizeUrl=new URL(r.url);
+                // Keep iOS authorization in the initiating browser rather than app auto-login.
+                if(/iPhone|iPad|iPod/i.test(navigator.userAgent))authorizeUrl.searchParams.set('disable_auto_login','true');
+                location.assign(authorizeUrl.toString());
             } catch(e){toast(e.message,true);lineBusy=false;btn.disabled=false;}
         }
         async function lineReturn() {
