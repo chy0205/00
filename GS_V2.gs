@@ -708,7 +708,7 @@ function quizGrade_(p) {
 function handleSubmitQuiz(p, trustedReceipt) {
   const receivedAt = trustedReceipt && p.receivedAt ? new Date(p.receivedAt) : new Date();
   const submittedAt = isNaN(receivedAt.getTime()) ? new Date() : receivedAt;
-  const monthStr = Utilities.formatDate(submittedAt, "GMT+8", "yyyy/MM");
+  const monthStr = trustedReceipt && p.recovery && /^\d{4}\/(0[1-9]|1[0-2])$/.test(p.recovery.month) ? p.recovery.month : Utilities.formatDate(submittedAt, "GMT+8", "yyyy/MM");
   const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
   const sheetName = '結果' + monthStr;
   let sheet = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
@@ -750,7 +750,7 @@ function handleSubmitQuiz(p, trustedReceipt) {
      const qPrefix = `[Q${index + 1}]`;
      const idx1 = finalHeaders.indexOf(`${qPrefix} 正確答案`), idx2 = finalHeaders.indexOf(`${qPrefix} 學員作答`), idx3 = finalHeaders.indexOf(`${qPrefix} 是否答對`);
      if (idx1 !== -1) rowData[idx1] = d.correctAnswer;
-     if (idx2 !== -1) rowData[idx2] = d.userAnswer;
+     if (idx2 !== -1) rowData[idx2] = p.recovery && /^[\s]*[=+\-@]/.test(String(d.userAnswer)) ? "'"+d.userAnswer : d.userAnswer;
      if (idx3 !== -1) rowData[idx3] = d.isCorrect ? '⭕ 是' : '❌ 否';
   });
   sheet.appendRow(rowData);
@@ -1473,6 +1473,7 @@ function v2Post(e) {
     if(action==='lineUnbind') return JSONResponse(v2WithLock(()=>lineUnbind_(user.group,user.name,user)));
     if(action==='adminLineUnbind') {v2Require(user,['admin']);return JSONResponse(v2WithLock(()=>lineUnbind_(String(p.group),String(p.name),user)));}
     if(action==='saveBonusGroups') {v2Require(user,['admin']);return JSONResponse(v2WithLock(()=>saveBonusGroups_(p.groups)));}
+    if(action==='adminImportRecoveredQuiz') {v2Require(user,['admin']);return JSONResponse(v2WithLock(()=>adminImportRecoveredQuiz_(p.record,user)));}
     if(action==='receiveQuiz') return JSONResponse(v2WithLock(()=>quizReceive_(p,user)));
     if(action==='retryQuizReceipt') return JSONResponse(v2WithLock(()=>quizReceive_(p,user)));
     if(action==='adminSyncABImport') {v2Require(user,['admin']);return JSONResponse(v3SyncImportAB());}
@@ -1591,4 +1592,55 @@ function lineUnbind_(group,name,operator){
     logAction(name,group,'LINE 解除綁定','LINE 登入憑證失效',operator.name);
   }
   return {success:true};
+}
+
+/** ADMIN only. Never trust browser-provided scores or question keys. */
+function adminImportRecoveredQuiz_(r,user) {
+  if(!r || !['pending','draft'].includes(r.source)) throw Error('救援來源不正確');
+  const group=String(r.group||'').trim(),name=String(r.name||'').trim(),roundId=String(r.roundId||''),quizType=String(r.quizType||''),id=String(r.submissionId||''),ref=String(r.referenceSubmissionId||'');
+  if(!group||!name||!roundId||!['隨堂','論語','性理','道德經','六祖'].includes(quizType)||! /^[A-Za-z0-9_-]{8,128}$/.test(id)||! /^[A-Za-z0-9_-]{8,128}$/.test(ref)) throw Error('救援欄位不完整');
+  if(!v2Find(group,name)) throw Error('00 找不到此組別與姓名');
+  if(!Array.isArray(r.details)||!r.details.length||r.details.length>2000||r.details.some(d=>!d||typeof d.question!=='string'||typeof d.userAnswer!=='string'||d.userAnswer.length>10000)) throw Error('作答內容不完整');
+  if(r.source==='pending' && String(r.originalSubmissionId||'')!==id) throw Error('原提交編號不符');
+  if(r.source==='draft'){
+    if(r.originalSubmissionId)throw Error('草稿不得有原提交編號');
+    const sig=JSON.stringify([group,name,roundId,quizType,r.details.map(d=>[d.question,d.userAnswer])]);
+    const expected='recovery-'+Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,sig,Utilities.Charset.UTF_8).map(b=>('0'+(b&255).toString(16)).slice(-2)).join('');
+    if(id!==expected)throw Error('草稿救援編號不符');
+  }
+  if(quizOfficialById_(id))return {success:true,status:'duplicate',message:'正式成績已有此提交編號，未新增'};
+  const old=quizReceiptById_(id);
+  if(old){
+    if(String(old.data[2])!==roundId||String(old.data[3])!==group||String(old.data[4])!==name||String(old.data[5])!==quizType)throw Error('提交編號與既有收件衝突');
+    return {success:false,status:'existing_receipt',error:'已有收件，請先處理原收件備份，不重複新增'};
+  }
+  const sh=quizReceipts_(),rows=sh.getLastRow()>1?sh.getRange(2,1,sh.getLastRow()-1,11).getValues():[];
+  const matches=[];
+  for(const row of rows){
+    if(String(row[2])!==roundId||String(row[5])!==quizType)continue;
+    try{
+      const p=JSON.parse(String(row[8])),q=JSON.parse(p.quizDataJson);
+      if(String(p.submissionId)!==String(row[1])||String(p.roundId)!==roundId||String(p.quizType)!==quizType||String(p.group)!==String(row[3])||String(p.name)!==String(row[4]))continue;
+      if(!Array.isArray(q)||q.length!==r.details.length||!q.every((x,i)=>x&&x.question===r.details[i].question&&x.answer!=null&&Number.isFinite(Number(x.score))&&Number(x.score)>=0))continue;
+      matches.push({row,q,sig:JSON.stringify(q.map(x=>[x.question,[].concat(x.answer).map(String),Number(x.score),!!x.isBonus]))});
+    }catch(_){}
+  }
+  const snap=matches.find(x=>String(x.row[1])===ref);
+  if(!snap||new Set(matches.map(x=>x.sig)).size!==1)throw Error('00 找不到唯一相符的原始評分快照');
+  const date=new Date(snap.row[0]);
+  if(isNaN(date.getTime()))throw Error('參考收件日期無效');
+  const month=Utilities.formatDate(date,'GMT+8','yyyy/MM');
+  const now=new Date(),q=snap.q;
+  const p={group,name,roundId,quizType,submissionId:id,quizDataJson:JSON.stringify(q),userAnswersJson:JSON.stringify(r.details.map((d,i)=>({question:q[i].question,userAnswer:d.userAnswer,isBonus:!!q[i].isBonus}))),recovery:{month,source:r.source,referenceSubmissionId:ref,operator:user.name,reviewedAt:now.toISOString(),originalSubmittedAt:null}};
+  const score=quizGrade_(p).score;
+  if(!Number.isFinite(score)||Number(r.score)!==score)throw Error('伺服器重新計分與審核分數不符，請重新核對');
+  const payload=JSON.stringify(p);
+  if(payload.length>49000)throw Error('考卷超過試算表單格容量，請人工處理');
+  sh.appendRow([now,id,roundId,group,name,quizType,score,'待寫入',payload,'','']);
+  SpreadsheetApp.flush();
+  logAction(name,group,'救援考卷補登','提交編號: '+id+'；歸檔月份: '+month+'；原交卷時間未知',user.name);
+  const record=quizReceiptById_(id);
+  quizFinalize_(record);
+  const final=quizReceiptById_(id);
+  return {success:true,status:String(final.data[7])==='已完成'?'imported':'pending',score,month,message:String(final.data[7])==='已完成'?'已寫入正式成績':'已安全收件，待補寫'};
 }
