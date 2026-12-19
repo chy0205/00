@@ -366,7 +366,7 @@ function getAttendanceReport(role, userGroup, bonusSheetName) {
         return u.group === safeUserGroup;
       });
 
-    // 2. 獲取今日簽到紀錄
+    // 2. 獲取今日簽到紀錄；按列順序以同組同名的最後一筆為有效狀態
     const attendanceMap = {};
     if (attendanceSheet) {
       const rows = attendanceSheet.getDataRange().getValues();
@@ -1130,12 +1130,17 @@ function v2SignIn(p,user) {
       if(!manual) return {success:false,error:'今日已有簽到紀錄，請勿重複提交'};
       const oldStatus=String(found.data[3]||''),oldReason=String(found.data[4]||'');
       const nextReason=hasReason?reason:oldReason;
-      if(oldStatus!==status||oldReason!==nextReason) {
-        sheet.getRange(found.row,4,1,2).setValues([[status,attendanceText_(nextReason)]]);
+      const changed=oldStatus!==status||oldReason!==nextReason;
+      // 更正採追加方式：原始紀錄完整保留。A 欄沿用原簽到時間，
+      // 更正發生的時間、操作人及修改前後狀態由 Log 另外記錄。
+      const originalTime=attendanceTime_(found.data[0])?found.data[0]:new Date();
+      if(changed) {
+        sheet.appendRow([originalTime,group,name,status,attendanceText_(nextReason)]);
         SpreadsheetApp.flush();
-        logAction(name,group,'更正出席','狀態：'+oldStatus+' → '+status+'；備註：'+oldReason+' → '+nextReason,user.name);
+        logAction(name,group,'更正出席（新增紀錄）','狀態：'+oldStatus+' → '+status+'；備註：'+oldReason+' → '+nextReason,user.name);
       }
-      return {success:true,updated:true,attendance:{group,name,time:attendanceTime_(found.data[0]),note:status,reason:nextReason}};
+      // 重送完全相同的狀態與備註，不必再新增內容相同的一筆。
+      return {success:true,updated:true,appended:changed,unchanged:!changed,attendance:{group,name,time:attendanceTime_(originalTime),note:status,reason:nextReason}};
     }
     // 沒有現有紀錄才補登，仍使用原簽到格式與操作日誌。
     const result=legacyHandleSignIn({group,name,leaveType:status,reason:attendanceText_(reason),admin:user.name});
