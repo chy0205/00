@@ -1370,7 +1370,7 @@
                     <option value="事假">📋 事假</option>
                     <option value="病假">🏥 病假</option>
                 </select>
-                <textarea id="proxy-reason-input" placeholder="原因備註 (選填)..."
+                <textarea id="proxy-reason-input" maxlength="1000" placeholder="原因備註 (選填)..."
                     class="w-full p-4 bg-slate-50 border rounded-2xl h-24 outline-none focus:ring-2 focus:ring-emerald-500"></textarea>
                 <button id="proxy-submit-btn" onclick="submitProxySignIn()"
                     class="w-full py-4 btn-primary rounded-2xl font-black shadow-lg">更新紀錄</button>
@@ -1766,15 +1766,19 @@
                     teamsData = r.data;
                     localStorage.setItem('sh_teams_data', JSON.stringify(r.data));
                     renderTeamsDropdown();
-                } else if (!Object.keys(teamsData).length) {
+                    return true;
+                }
+                if (!Object.keys(teamsData).length) {
                     console.error("Fetch Teams Data Error:", r.error);
                     toast("無法取得組別資料，請確認後端已更新。", true);
                 }
+                return false;
             } catch (e) {
                 if (!Object.keys(teamsData).length) {
                     console.error("Fetch Teams Data Error:", e);
                     toast("連線異常，請確認網路或後端部署。", true);
                 }
+                return false;
             }
         }
 
@@ -2027,8 +2031,8 @@
             const btn = document.getElementById('admin-sync-attendance-btn');
             if (btn) btn.disabled = true;
             try {
-                await fetchTeamsData(true);
-                await loadAdminDashboard(true);
+                const ok=await loadAdminDashboard(true);
+                if(!ok) throw Error('未能取得最新資料，請稍後重試');
                 if (showToast) toast("名單與出席資料已同步完成！");
             } catch (e) {
                 console.error("Sync attendance error:", e);
@@ -2039,7 +2043,7 @@
         }
 
         async function loadAdminDashboard(force = false) {
-            if (!currentUser) return;
+            if (!currentUser) return false;
             const r = (currentUser.role || '').toUpperCase();
             const isAdminOrTeacher = quizCanManage();
             document.getElementById('quiz-config-container')?.classList.toggle('hidden',!isAdminOrTeacher);
@@ -2049,12 +2053,11 @@
 
             try {
                 if (force || Object.keys(teamsData).length === 0) {
-                    await fetchTeamsData(force);
+                    const rosterOk=await fetchTeamsData(force);
+                    if(!rosterOk && (force||!Object.keys(teamsData).length)) throw Error('無法取得最新名單');
                 }
 
-                const attendanceUrl = force
-                    ? `${APPS_SCRIPT_URL}?action=getAttendanceReport&role=${encodeURIComponent(currentUser.role)}&group=${encodeURIComponent(currentUser.group)}&_t=${Date.now()}`
-                    : `${APPS_SCRIPT_URL}?action=getAttendanceReport&role=${encodeURIComponent(currentUser.role)}&group=${encodeURIComponent(currentUser.group)}`;
+                const attendanceUrl=attendanceReportUrl(force);
 
                 const hwConfigUrl = force ? `${APPS_SCRIPT_URL}?action=getHomeworkConfig&force=1` : `${APPS_SCRIPT_URL}?action=getHomeworkConfig`;
                 const [attendanceRes, homeworkConfigRes] = await Promise.all([
@@ -2065,12 +2068,11 @@
                 const attendanceResult = await attendanceRes.json();
                 const homeworkConfigResult = await homeworkConfigRes.json();
 
-                if (!attendanceResult.success) {
-                    console.error("Attendance API Error:", attendanceResult);
-                    toast("讀取點名紀錄失敗: " + (attendanceResult.error || "未知錯誤"), true);
+                if (!attendanceRes.ok || !attendanceResult.success || !Array.isArray(attendanceResult.data)) {
+                    throw Error(attendanceResult.error || '讀取點名紀錄失敗');
                 }
 
-                cachedSignedUsers = attendanceResult.data || [];
+                cachedSignedUsers = attendanceResult.data;
 
                 const filterContainer = document.getElementById('admin-group-filter-container');
                 const filterSelect = document.getElementById('admin-group-filter');
@@ -2094,7 +2096,7 @@
                     document.getElementById('quiz-config-container').classList.remove('hidden');
                     loadQuizConfigs();
                     }
-                if (isAdminOrTeacher || isLeader) loadBonusStats(); // 載入加分統計
+                if (isAdminOrTeacher || isLeader) loadBonusStats(isAdminOrTeacher?(document.getElementById('bonus-sheet-select')?.value||''):''); // 保留當前加分表
 
                 if (homeworkConfigResult.success && homeworkReportSelect) {
                     const currentHwTopic = homeworkReportSelect.value;
@@ -2113,9 +2115,11 @@
                 if (homeworkReportSelect && homeworkReportSelect.value) {
                     loadHomeworkReport();
                 }
+                return true;
             } catch (e) {
                 console.error("Dashboard Load Error:", e);
-                toast("管理資料連線失敗: " + e.message, true);
+                toast("管理資料連線失敗: " + quizEscape(e.message||String(e)), true);
+                return false;
             }
         }
 
@@ -2423,18 +2427,25 @@
             }
         }
 
-        async function reloadAttendanceWithBonus(sheetName) {
-            if (!currentUser) return;
+        function attendanceReportUrl(force=false,sheetName) {
+            const selected=quizCanManage()?(sheetName??document.getElementById('bonus-sheet-select')?.value??''):'';
+            const params=new URLSearchParams({action:'getAttendanceReport',role:currentUser.role,group:currentUser.group,bonusSheetName:selected});
+            if(force)params.set('_t',String(Date.now()));
+            return APPS_SCRIPT_URL+'?'+params.toString();
+        }
+        async function reloadAttendanceWithBonus(sheetName, strict=false) {
+            if (!currentUser) return false;
             try {
-                const url = `${APPS_SCRIPT_URL}?action=getAttendanceReport&role=${encodeURIComponent(currentUser.role)}&group=${encodeURIComponent(currentUser.group)}&bonusSheetName=${encodeURIComponent(sheetName)}`;
-                const res = await fetch(url);
+                const res = await fetch(attendanceReportUrl(true,sheetName));
                 const r = await res.json();
-                if (r.success) {
-                    cachedSignedUsers = r.data || [];
-                    applyFilters(); // 重新渲染名單
-                }
+                if(!res.ok || !r.success || !Array.isArray(r.data))throw Error(r.error||'無法讀取最新出席資料');
+                cachedSignedUsers = r.data;
+                applyFilters();
+                return true;
             } catch (e) {
                 console.error("Failed to reload attendance with bonus sheet", e);
+                if(strict)throw e;
+                return false;
             }
         }
 
@@ -3309,14 +3320,55 @@
             }; reader.readAsDataURL(file);
         }
 
-        function openProxyModal(g, n) { proxyTarget = { group: g, name: n }; document.getElementById('proxy-target-display').innerText = `${g} - ${n}`; document.getElementById('proxy-sign-modal').style.display = "flex"; }
-        function closeProxyModal() { document.getElementById('proxy-sign-modal').style.display = "none"; }
+        let proxyUpdating=false;
+        function openProxyModal(g,n) {
+            if(proxyUpdating)return;
+            proxyTarget={group:g,name:n};
+            const existing=cachedSignedUsers.find(s=>String(s.group||'').trim()===String(g).trim()&&String(s.name||'').trim()===String(n).trim());
+            const status=document.getElementById('proxy-status-select');
+            status.value=[...status.options].some(o=>o.value===existing?.note)?existing.note:'正常出席';
+            document.getElementById('proxy-reason-input').value=existing?.reason||'';
+            document.getElementById('proxy-target-display').innerText=g+' - '+n+(existing?.time?'｜目前：'+(existing.note||'正常出席')+' '+existing.time:'｜尚未簽到');
+            document.getElementById('proxy-sign-modal').style.display='flex';
+        }
+        function closeProxyModal(force=false) {
+            if(proxyUpdating&&!force)return;
+            document.getElementById('proxy-sign-modal').style.display='none';
+        }
         async function submitProxySignIn() {
-            const btn = document.getElementById('proxy-submit-btn'); btn.disabled = true;
+            if(proxyUpdating||!proxyTarget||!currentUser)return;
+            const btn=document.getElementById('proxy-submit-btn');
+            const target={...proxyTarget};
+            const status=document.getElementById('proxy-status-select').value;
+            const reason=document.getElementById('proxy-reason-input').value;
+            proxyUpdating=true;btn.disabled=true;btn.textContent='正在更新紀錄…';
+            toast('正在更新出席紀錄…',false,true);
+            let saved=false;
             try {
-                const res = await fetch(APPS_SCRIPT_URL, { method: 'POST', body: JSON.stringify({ action: 'signIn', group: proxyTarget.group, name: proxyTarget.name, leaveType: document.getElementById('proxy-status-select').value, reason: document.getElementById('proxy-reason-input').value, admin: currentUser.name }) });
-                if ((await res.json()).success) { toast('完成'); closeProxyModal(); loadAdminDashboard(); }
-            } catch (e) { } finally { btn.disabled = false; }
+                const res=await fetch(APPS_SCRIPT_URL,{method:'POST',body:JSON.stringify({action:'signIn',group:target.group,name:target.name,leaveType:status,reason})});
+                const result=await res.json();
+                if(!res.ok||!result.success)throw Error(result.error||'後端未確認更新成功');
+                saved=true;
+                // 更新成功即回填後端確認的資料，另外再讀取最新報表。
+                if(result.attendance) {
+                    cachedSignedUsers=cachedSignedUsers.map(row=>row.group===target.group&&row.name===target.name?{...row,...result.attendance}:row);
+                    applyFilters();
+                }
+                closeProxyModal(true);
+                await reloadAttendanceWithBonus(undefined,true);
+                toast(result.updated===true?'出席紀錄已更新！':'出席紀錄已儲存！');
+            } catch(e) {
+                if(saved) {
+                    closeProxyModal(true);
+                    toast('出席已儲存，但報表同步失敗。請按「同步最新名單與出席」重新讀取。',true);
+                } else {
+                    const message=e.message||String(e);
+                    const hint=message.includes('已有簽到紀錄')?'；若要更正既有紀錄，請確認 Apps Script 已重新部署最新版。':'';
+                    toast('更新出席失敗：'+quizEscape(message+hint),true);
+                }
+            } finally {
+                proxyUpdating=false;btn.disabled=false;btn.textContent='更新紀錄';
+            }
         }
 
         async function startQuizFlow() {

@@ -313,17 +313,33 @@ function legacyHandleSignIn(data) {
   return { success: true };
 }
 
+// 以組別＋姓名識別學員，避免同名學員混用紀錄。日期由每日簽到表決定。
+function attendanceKey_(group, name) {
+  return JSON.stringify([String(group||'').trim(),String(name||'').trim()]);
+}
+function attendanceLatestRow_(sheet, group, name) {
+  if (!sheet || sheet.getLastRow() < 2) return null;
+  const rows=sheet.getRange(2,1,sheet.getLastRow()-1,5).getValues();
+  const key=attendanceKey_(group,name);
+  for(let i=rows.length-1;i>=0;i--) {
+    if(attendanceKey_(rows[i][1],rows[i][2])===key) return {row:i+2,data:rows[i]};
+  }
+  return null;
+}
+function attendanceTime_(value) {
+  if(!value) return '';
+  const time=new Date(value);
+  return isNaN(time.getTime())?'':Utilities.formatDate(time,"GMT+8","HH:mm");
+}
+function attendanceText_(value) {
+  const s=String(value==null?'':value);
+  return s.startsWith('=')?"'"+s:s; // 將備註中的公式開頭視為純文字。
+}
 function checkAttendanceStatus(group, name) {
-  const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
-  const dateStr = Utilities.formatDate(new Date(), "GMT+8", "yyyy/MM/dd");
-  const sheetName = '簽到' + dateStr;
-  const sheet = ss.getSheetByName(sheetName);
-  if (!sheet) return { signedIn: false };
-  const today = Utilities.formatDate(new Date(), "GMT+8", "yyyy-MM-dd");
-  const row = sheet.getDataRange().getValues().slice().reverse().find(r => 
-    r[0] instanceof Date && Utilities.formatDate(r[0], "GMT+8", "yyyy-MM-dd") === today && r[1] == group && r[2] == name
-  );
-  return { signedIn: !!row, time: row ? Utilities.formatDate(new Date(row[0]), "GMT+8", "HH:mm") : "" };
+  const ss=SpreadsheetApp.openById(SPREADSHEET_ID);
+  const sheet=ss.getSheetByName('簽到'+Utilities.formatDate(new Date(),"GMT+8","yyyy/MM/dd"));
+  const found=attendanceLatestRow_(sheet,group,name);
+  return {signedIn:!!found,time:found?attendanceTime_(found.data[0]):''};
 }
 
 function getAttendanceReport(role, userGroup, bonusSheetName) {
@@ -337,7 +353,7 @@ function getAttendanceReport(role, userGroup, bonusSheetName) {
     // 1. 獲取所有使用者 (過濾名單，徹底去除前後空格與大小寫容錯)
     const safeRole = (role || '').toString().toUpperCase();
     const safeUserGroup = (userGroup || '').toString().trim();
-    const isFullAccess = safeRole.includes('ADMIN') || safeRole.includes('TEACHER') || safeRole.includes('管理員') || safeRole.includes('老師');
+    const isFullAccess = ['admin','teacher'].includes(v2Role(safeRole));
 
     const allUsers = userRows
       .map(u => ({
@@ -361,7 +377,7 @@ function getAttendanceReport(role, userGroup, bonusSheetName) {
         } catch (e) {}
         const aName = r[2] ? r[2].toString().trim() : "";
         if (aName) {
-          attendanceMap[aName] = { time: extractedTime || "", note: r[3] ? r[3].toString().trim() : "" };
+          attendanceMap[attendanceKey_(r[1],aName)] = { time: extractedTime || "", note: r[3] ? r[3].toString().trim() : "", reason:String(r[4] == null ? '' : r[4]) };
         }
       });
     }
@@ -383,9 +399,10 @@ function getAttendanceReport(role, userGroup, bonusSheetName) {
         const bName = bRows[i][2] ? bRows[i][2].toString().trim() : "";
         const bPts = parseFloat(bRows[i][3] || 0);
         if (bName) {
-           totalBonusMap[bName] = (totalBonusMap[bName] || 0) + bPts;
+           const key=attendanceKey_(bRows[i][1],bName);
+           totalBonusMap[key] = (totalBonusMap[key] || 0) + bPts;
            if (s.getName() === targetBonusSheet?.getName()) {
-              bonusMap[bName] = (bonusMap[bName] || 0) + bPts;
+              bonusMap[key] = (bonusMap[key] || 0) + bPts;
            }
         }
       }
@@ -397,21 +414,26 @@ function getAttendanceReport(role, userGroup, bonusSheetName) {
       const hRows = s.getDataRange().getValues();
       for(let i=1; i<hRows.length; i++) {
         const hName = hRows[i][2] ? hRows[i][2].toString().trim() : "";
-        if (hName) hwCountMap[hName] = (hwCountMap[hName] || 0) + 1;
+        if (hName) {
+          const key=attendanceKey_(hRows[i][1],hName);
+          hwCountMap[key] = (hwCountMap[key] || 0) + 1;
+        }
       }
     });
 
     // 5. 整合資料：以所有使用者為基礎
     const result = allUsers.map(user => {
-      const sign = attendanceMap[user.name];
+      const key = attendanceKey_(user.group,user.name);
+      const sign = attendanceMap[key];
       return {
         group: user.group,
         name: user.name,
         time: sign ? sign.time : "",
         note: sign ? sign.note : "",
-        pts: bonusMap[user.name] || 0,
-        totalPts: totalBonusMap[user.name] || 0,
-        hwCount: hwCountMap[user.name] || 0
+        reason: sign ? sign.reason : "",
+        pts: bonusMap[key] || 0,
+        totalPts: totalBonusMap[key] || 0,
+        hwCount: hwCountMap[key] || 0
       };
     });
 
@@ -1089,14 +1111,36 @@ function v2WithLock(fn) {
 }
 function v2SignIn(p,user) {
   return v2WithLock(()=>{
-    const group=String(p.group||user.group),name=String(p.name||user.name);
-    const proxy=(group!==user.group || name!==user.name || !!p.leaveType);
+    const group=String(p.group||user.group).trim(),name=String(p.name||user.name).trim();
+    const manual=Object.prototype.hasOwnProperty.call(p,'leaveType');
+    const proxy=manual||attendanceKey_(group,name)!==attendanceKey_(user.group,user.name);
     if(proxy) v2Require(user,['admin','teacher','leader']);
-    if(user.level==='leader' && group!==user.group) throw Error('組長只能處理自己的組別');
+    if(user.level==='leader' && group!==String(user.group).trim()) throw Error('組長只能處理自己的組別');
     if(!v2Find(group,name)) throw Error('簽到名單不存在');
-    const status=checkAttendanceStatus(group,name);
-    if(status.signedIn) return {success:false,error:'今日已有簽到紀錄，請勿重複提交'};
-    return legacyHandleSignIn({...p,group,name,admin:user.name});
+    const status=manual?String(p.leaveType||'').trim():'正常出席';
+    if(!['正常出席','晚到','公假','事假','病假'].includes(status)) throw Error('不支援的出席狀態');
+    const hasReason=Object.prototype.hasOwnProperty.call(p,'reason');
+    const reason=manual&&hasReason?String(p.reason==null?'':p.reason):'';
+    if(reason.length>1000)throw Error('備註請勿超過 1000 字');
+    const ss=SpreadsheetApp.openById(SPREADSHEET_ID);
+    const sheet=ss.getSheetByName('簽到'+Utilities.formatDate(new Date(),"GMT+8","yyyy/MM/dd"));
+    const found=attendanceLatestRow_(sheet,group,name);
+    if(found) {
+      // 學員正常簽到仍防重複；只有經驗證的管理人員可修正現有紀錄。
+      if(!manual) return {success:false,error:'今日已有簽到紀錄，請勿重複提交'};
+      const oldStatus=String(found.data[3]||''),oldReason=String(found.data[4]||'');
+      const nextReason=hasReason?reason:oldReason;
+      if(oldStatus!==status||oldReason!==nextReason) {
+        sheet.getRange(found.row,4,1,2).setValues([[status,attendanceText_(nextReason)]]);
+        SpreadsheetApp.flush();
+        logAction(name,group,'更正出席','狀態：'+oldStatus+' → '+status+'；備註：'+oldReason+' → '+nextReason,user.name);
+      }
+      return {success:true,updated:true,attendance:{group,name,time:attendanceTime_(found.data[0]),note:status,reason:nextReason}};
+    }
+    // 沒有現有紀錄才補登，仍使用原簽到格式與操作日誌。
+    const result=legacyHandleSignIn({group,name,leaveType:status,reason:attendanceText_(reason),admin:user.name});
+    SpreadsheetApp.flush();
+    return {...result,updated:false};
   });
 }
 // V3.2 使用者管理：僅管理員可透過已驗證的工作階段操作。
