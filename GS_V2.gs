@@ -727,6 +727,7 @@ function handleSubmitQuiz(p, trustedReceipt) {
   });
 
   if (sheet.getLastRow() === 0) {
+    if(sheet.getMaxColumns()<headers.length)sheet.insertColumnsAfter(sheet.getMaxColumns(),headers.length-sheet.getMaxColumns());
     sheet.appendRow(headers);
     sheet.getRange(1, 1, 1, headers.length).setBackground('#e0e7ff').setFontWeight('bold');
   } else {
@@ -734,6 +735,7 @@ function handleSubmitQuiz(p, trustedReceipt) {
     let headerUpdated = false;
     headers.forEach(h => { if (existingHeaders.indexOf(h) === -1) { existingHeaders.push(h); headerUpdated = true; } });
     if (headerUpdated) {
+      if(sheet.getMaxColumns()<existingHeaders.length)sheet.insertColumnsAfter(sheet.getMaxColumns(),existingHeaders.length-sheet.getMaxColumns());
       sheet.getRange(1, 1, 1, existingHeaders.length).setValues([existingHeaders]);
       sheet.getRange(1, 1, 1, existingHeaders.length).setBackground('#e0e7ff').setFontWeight('bold');
     }
@@ -1390,6 +1392,7 @@ function quizReceiptStatus_(record) {
   return {success:true,received:true,submissionId:String(record.data[1]),score:Number(record.data[6]),status:String(record.data[7])};
 }
 function quizReceive_(p,user) {
+  delete p.recovery; // Reserved for ADMIN import.
   if(String(p.group)!==user.group||String(p.name)!==user.name)throw Error('只能提交自己的考卷');
   const id=String(p.submissionId||'');
   if(!/^[a-zA-Z0-9_-]{8,128}$/.test(id))throw Error('提交編號無效');
@@ -1620,6 +1623,7 @@ function adminImportRecoveredQuiz_(r,user) {
     if(String(row[2])!==roundId||String(row[5])!==quizType)continue;
     try{
       const p=JSON.parse(String(row[8])),q=JSON.parse(p.quizDataJson);
+      if(p.recovery)continue;
       if(String(p.submissionId)!==String(row[1])||String(p.roundId)!==roundId||String(p.quizType)!==quizType||String(p.group)!==String(row[3])||String(p.name)!==String(row[4]))continue;
       if(!Array.isArray(q)||q.length!==r.details.length||!q.every((x,i)=>x&&x.question===r.details[i].question&&x.answer!=null&&Number.isFinite(Number(x.score))&&Number(x.score)>=0))continue;
       matches.push({row,q,sig:JSON.stringify(q.map(x=>[x.question,[].concat(x.answer).map(String),Number(x.score),!!x.isBonus]))});
@@ -1630,6 +1634,7 @@ function adminImportRecoveredQuiz_(r,user) {
   const date=new Date(snap.row[0]);
   if(isNaN(date.getTime()))throw Error('參考收件日期無效');
   const month=Utilities.formatDate(date,'GMT+8','yyyy/MM');
+  if(matches.some(x=>{const d=new Date(x.row[0]);return isNaN(d.getTime())||Utilities.formatDate(d,'GMT+8','yyyy/MM')!==month;}))throw Error('相符原始收件跨月份，須人工確認歸檔月份');
   const now=new Date(),q=snap.q;
   const p={group,name,roundId,quizType,submissionId:id,quizDataJson:JSON.stringify(q),userAnswersJson:JSON.stringify(r.details.map((d,i)=>({question:q[i].question,userAnswer:d.userAnswer,isBonus:!!q[i].isBonus}))),recovery:{month,source:r.source,referenceSubmissionId:ref,operator:user.name,reviewedAt:now.toISOString(),originalSubmittedAt:null}};
   const score=quizGrade_(p).score;
