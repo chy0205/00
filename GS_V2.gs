@@ -1505,6 +1505,12 @@ function v2Post(e) {
     if(action==='lineCallback') return JSONResponse(lineCallback_(p));
     if(action==='lineBind') return JSONResponse(lineBind_(p));
     const user=v2Session(p.token);
+    if(['adminRegradeMonths','adminPreviewMonthRegrade','adminApplyMonthRegrade'].includes(action)) {
+      v2Require(user,['admin']);
+      if(action==='adminRegradeMonths')return JSONResponse(regradeMonths_());
+      if(action==='adminPreviewMonthRegrade')return JSONResponse(regradePreview_(p));
+      return JSONResponse(v2WithLock(()=>regradeApply_(p,user)));
+    }
     if(['adminPreviewRecoveryBank','adminImportRecoveredQuizCurrent'].includes(action)) return JSONResponse(recoveryV3Action_(p,user));
     if(action==='logout') return JSONResponse(v5Logout_(user));
     if(action==='lineStatus') return JSONResponse({success:true,bound:!!lineFindAccount_(user.group,user.name)});
@@ -1827,4 +1833,145 @@ function recoveryV3Import_(r,user) {
   if(String(sh.getRange(row,2).getValue())!==id)throw Error('未確認救援收件，請重新核對');
   try{logAction(name,group,'最新題庫救援補登','提交編號: '+id+'；歸檔: '+month+'；最新題庫校驗: '+r.bankFingerprint,user.name);}catch(_){/* 操作者與時間已一併持久儲存於收件 JSON。 */}
   return recoveryV3TryFinish_(ss,sh,row,p);
+}
+
+
+// ADMIN monthly regrade. Official scores stay untouched until explicit confirmation.
+// Original receipts are immutable; each committed row is logged with before/after details.
+function regradeMonths_() {
+  const ss=SpreadsheetApp.openById(SPREADSHEET_ID);
+  return {success:true,months:ss.getSheets().map(s=>s.getName()).filter(n=>/^結果\d{4}\/(0[1-9]|1[0-2])$/.test(n)).map(n=>n.slice(2)).sort().reverse()};
+}
+function regradeMonthSheet_(ss,month) {
+  if(!/^\d{4}\/(0[1-9]|1[0-2])$/.test(month))throw Error('請選擇有效月份');
+  const sh=ss.getSheetByName('結果'+month);
+  if(!sh||!sh.getLastRow())throw Error('此月份沒有正式結果表');
+  return sh;
+}
+function regradeBuild_(p,limitIds) {
+  const month=String(p.month||''),round=String(p.round||''),subject=String(p.subject||'');
+  const ss=SpreadsheetApp.openById(SPREADSHEET_ID),sh=regradeMonthSheet_(ss,month);
+  const headers=sh.getRange(1,1,1,sh.getLastColumn()).getValues()[0].map(String);
+  if(new Set(headers.filter(Boolean)).size!==headers.filter(Boolean).length)throw Error('正式結果表欄位重複，請先核對');
+  const col={};
+  ['組別','姓名','科目','分數','詳情','測驗梯次編號','提交編號'].forEach(k=>col[k]=headers.indexOf(k));
+  if(['組別','姓名','科目','分數','詳情'].some(k=>col[k]<0))throw Error('正式結果表缺少必要欄位');
+  const width=Math.max(...Object.values(col))+1,last=sh.getLastRow();
+  const all=last>1?sh.getRange(2,1,last-1,width).getValues().map((r,i)=>({r,row:i+2})):[];
+  const idOf=x=>col['提交編號']<0?'':String(x.r[col['提交編號']]||'');
+  const roundOf=x=>col['測驗梯次編號']<0?'':String(x.r[col['測驗梯次編號']]||'');
+  const subjectOf=x=>String(x.r[col['科目']]||'');
+  const roundIds=[...new Set(all.map(roundOf).filter(Boolean))],subjects=[...new Set(all.map(subjectOf).filter(Boolean))];
+  const idCounts=new Map();all.forEach(x=>{const id=idOf(x);if(id)idCounts.set(id,(idCounts.get(id)||0)+1);});
+  const targets=all.filter(x=>String(x.r[col['姓名']]||'')&&(!round||roundOf(x)===round)&&(!subject||subjectOf(x)===subject)&&(!limitIds||limitIds.has(idOf(x))));
+  if(targets.length>500)throw Error('此範圍超過 500 筆，請依梯次或科目縮小範圍');
+  const lookup=new Set(targets.map(idOf).filter(Boolean)),receipt=ss.getSheetByName('考卷收件備份'),receipts=new Map(),receiptCounts=new Map();
+  if(receipt&&receipt.getLastRow()>1&&receipt.getLastColumn()>=9){
+    const rh=receipt.getRange(1,1,1,9).getValues()[0].map(String);
+    if(rh[1]!=='提交編號'||rh[8]!=='完整提交資料')throw Error('收件備份欄位不相容');
+    const ids=receipt.getRange(2,2,receipt.getLastRow()-1,1).getValues();
+    const positions=[];
+    for(let i=0;i<ids.length;i++){const id=String(ids[i][0]);if(lookup.has(id)){positions.push(i+2);receiptCounts.set(id,(receiptCounts.get(id)||0)+1);}}
+    // Read only the required nearby receipt rows in bounded chunks.
+    let j=0;
+    while(j<positions.length){
+      const first=positions[j];let k=j;
+      while(k+1<positions.length&&positions[k+1]-first<40)k++;
+      const end=positions[k],values=receipt.getRange(first,1,end-first+1,9).getValues();
+      for(let m=j;m<=k;m++){const r=values[positions[m]-first];receipts.set(String(r[1]),r);}
+      j=k+1;
+    }
+  }
+  const banks=new Map(),items=[];
+  for(const x of targets){
+    const r=x.r,id=idOf(x),roundId=roundOf(x),quizType=subjectOf(x),group=String(r[col['組別']]||''),name=String(r[col['姓名']]||''),rawScore=r[col['分數']],oldScore=Number(rawScore),oldText=String(r[col['詳情']]||'');
+    const item={row:x.row,submissionId:id,roundId,quizType,group,name,oldScore:rawScore===''?null:oldScore,newScore:null,delta:null,status:'blocked',reason:'',changed:0};
+    items.push(item);
+    const block=reason=>{item.reason=reason;};
+    if(!id||!roundId){block('缺少原提交編號或梯次，無法可靠核對');continue;}
+    if(idCounts.get(id)!==1||receiptCounts.get(id)!==1){block('正式成績或原收件編號重複／缺少');continue;}
+    const rec=receipts.get(id);
+    if(!rec||String(rec[7])!=='已完成'||String(rec[2])!==roundId||String(rec[3])!==group||String(rec[4])!==name||String(rec[5])!==quizType){block('原始收件不存在或身份、狀態不符');continue;}
+    if(rawScore===''||!Number.isFinite(oldScore)){block('原成績格式不正確');continue;}
+    try{
+      const original=JSON.parse(String(rec[8])),oldQs=JSON.parse(original.quizDataJson),answers=JSON.parse(original.userAnswersJson),official=JSON.parse(oldText);
+      if(String(original.submissionId)!==id||String(original.roundId)!==roundId||String(original.group)!==group||String(original.name)!==name||String(original.quizType)!==quizType||!Array.isArray(oldQs)||!Array.isArray(answers)||!Array.isArray(official)||oldQs.length!==answers.length||answers.length!==official.length||!oldQs.length||!answers.every((u,i)=>u&&typeof u.userAnswer==='string'&&official[i]&&String(official[i].question)===String(oldQs[i].question)&&String(official[i].userAnswer)===u.userAnswer)){
+        block('正式原始作答與收件不符，請人工核對');continue;
+      }
+      if(!banks.has(quizType)){
+        try{banks.set(quizType,{q:recoveryV3Bank_(quizType)});}catch(err){banks.set(quizType,{error:String(err.message||err)});}
+      }
+      const bank=banks.get(quizType);if(bank.error){block('最新題庫不完整：'+bank.error);continue;}
+      const q=bank.q;
+      if(q.length!==oldQs.length||!q.every((v,i)=>quizLiveLayoutSame_(oldQs[i],v))){block('新舊題目、題型或選項內容不符，不自動重判');continue;}
+      const normalized=q.map(v=>({...v,answer:quizLiveUnique_(v.answer),options:quizLiveUnique_(v.options)}));
+      const payload={quizDataJson:JSON.stringify(normalized),userAnswersJson:JSON.stringify(answers.map((u,i)=>({question:normalized[i].question,userAnswer:u.userAnswer,isBonus:normalized[i].isBonus})))};
+      const graded=quizGrade_(payload),newText=JSON.stringify(graded.details);
+      if(!Number.isFinite(graded.score)||newText.length>49000||oldText.length>49000){block('分數或詳情資料超出可處理範圍');continue;}
+      item.newScore=graded.score;item.delta=graded.score-oldScore;
+      item.changed=graded.details.filter((v,i)=>String(v.correctAnswer)!==String(official[i].correctAnswer)||!!v.isCorrect!==!!official[i].isCorrect||String(v.photo||'')!==String(official[i].photo||'')).length;
+      item.status=item.delta!==0||item.changed>0?'ready':'same';
+      item.reason=item.status==='same'?'分數與詳情皆相同':'已按最新題庫重新試算';
+      item.previewHash=recoveryV3Hash_(JSON.stringify([month,x.row,id,roundId,group,name,quizType,oldScore,oldText,recoveryV3Fingerprint_(q),graded.score,newText]));
+      item._oldText=oldText;item._newText=newText;item._details=graded.details;
+    }catch(err){block('原始資料無法核對：'+String(err.message||err));}
+  }
+  return {ss,sh,headers,col,month,items,rounds:roundIds,subjects};
+}
+function regradePreview_(p) {
+  const out=regradeBuild_(p,null);
+  return {success:true,month:out.month,rounds:out.rounds,subjects:out.subjects,rows:out.items.map(x=>{const {_oldText,_newText,_details,...safe}=x;return safe;})};
+}
+function regradeAudit_(ss) {
+  const name='考卷重判紀錄',sh=ss.getSheetByName(name)||ss.insertSheet(name);
+  const expected=['時間','管理員','月份','梯次','組別','姓名','科目','提交編號','原成績','新成績','原詳情','新詳情','狀態','錯誤'];
+  if(!sh.getLastRow()){sh.appendRow(expected);sh.setFrozenRows(1);}
+  else if(JSON.stringify(sh.getRange(1,1,1,expected.length).getValues()[0].map(String))!==JSON.stringify(expected))throw Error('重判紀錄表欄位不符');
+  return sh;
+}
+function regradeApply_(p,user) {
+  if(p.confirmed!==true||!Array.isArray(p.records)||!p.records.length||p.records.length>10)throw Error('請先試算、勾選並確認，每批最多 10 筆');
+  const req=new Map();
+  for(const x of p.records){
+    const id=String(x&&x.submissionId||''),hash=String(x&&x.previewHash||'');
+    if(!id||!/^[a-f0-9]{64}$/.test(hash)||req.has(id))throw Error('審核資料不完整或重複');
+    req.set(id,hash);
+  }
+  const out=regradeBuild_(p,new Set(req.keys())),{ss,sh,headers,col,month}=out,results=[];
+  const audit=regradeAudit_(ss);
+  for(const item of out.items){
+    if(!req.has(item.submissionId))continue;
+    if(item.status!=='ready'||req.get(item.submissionId)!==item.previewHash){
+      results.push({submissionId:item.submissionId,status:'skipped',message:'資料或題庫已變更，請重新試算'});req.delete(item.submissionId);continue;
+    }
+    let auditRow=0;
+    try{
+      const range=sh.getRange(item.row,1,1,headers.length),values=range.getValues()[0],formulas=range.getFormulas()[0],changes=new Map();
+      if(String(values[col['提交編號']])!==item.submissionId||Number(values[col['分數']])!==item.oldScore||String(values[col['詳情']])!==item._oldText)throw Error('原始資料已變更，請重新試算');
+      changes.set(col['分數'],item.newScore);changes.set(col['詳情'],item._newText);
+      item._details.forEach((d,i)=>{
+        const prefix='[Q'+(i+1)+'] ';
+        const k1=headers.indexOf(prefix+'正確答案'),k3=headers.indexOf(prefix+'是否答對');
+        if(k1>=0)changes.set(k1,String(d.correctAnswer||''));
+        if(k3>=0)changes.set(k3,d.isCorrect?'⭕ 是':'❌ 否');
+      });
+      if([...changes.keys()].some(k=>formulas[k]))throw Error('目標成績欄含公式，不覆蓋');
+      const cellLiteral=v=>typeof v==='string'&&/^[=']/.test(v)?"'"+v:v;
+      // Preserve every other cell, formula and existing row order. Do not change student answers or timestamps.
+      const output=values.map((v,i)=>changes.has(i)?cellLiteral(changes.get(i)):(formulas[i]||cellLiteral(v)));
+      audit.appendRow([new Date(),recoveryV3Literal_(user.name),month,item.roundId,recoveryV3Literal_(item.group),recoveryV3Literal_(item.name),item.quizType,item.submissionId,item.oldScore,item.newScore,item._oldText,item._newText,'待確認','']);
+      auditRow=audit.getLastRow();SpreadsheetApp.flush();
+      range.setValues([output]);SpreadsheetApp.flush();
+      const verify=sh.getRange(item.row,1,1,headers.length).getValues()[0];
+      if(String(verify[col['提交編號']])!==item.submissionId||Number(verify[col['分數']])!==item.newScore||String(verify[col['詳情']])!==item._newText)throw Error('更新後讀回未確認，請查看重判紀錄');
+      audit.getRange(auditRow,13).setValue('已完成');SpreadsheetApp.flush();
+      results.push({submissionId:item.submissionId,status:'updated',message:'已更新 '+item.oldScore+' → '+item.newScore});
+    }catch(err){
+      if(auditRow){try{audit.getRange(auditRow,13,1,2).setValues([['需核對',recoveryV3Literal_(String(err.message||err))]]);SpreadsheetApp.flush();}catch(_){}}
+      results.push({submissionId:item.submissionId,status:'error',message:String(err.message||err)});
+    }
+    req.delete(item.submissionId);
+  }
+  req.forEach((_,id)=>results.push({submissionId:id,status:'skipped',message:'未找到唯一相符的正式成績'}));
+  return {success:true,results};
 }
