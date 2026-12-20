@@ -1249,6 +1249,29 @@
                 <button onclick="saveUnifiedQuizSettings()" id="quiz-save-btn"
                     class="w-full py-4 btn-primary rounded-2xl font-black shadow-lg">儲存系統設定</button>
             </div>
+            <div id="quiz-regrade-panel" class="hidden glass-card rounded-3xl border p-5 mb-10">
+                <div class="flex items-center justify-between gap-2">
+                    <div><h3 class="font-black text-lg text-slate-800">考卷重新判讀</h3><p class="text-xs text-slate-500 mt-1">按月份使用最新題庫重算既有成績，先預覽再確認。</p></div>
+                    <button type="button" onclick="regradeToggle()" id="regrade-toggle" class="btn-primary rounded-xl px-4 py-2 text-sm font-bold">展開</button>
+                </div>
+                <div id="regrade-content" class="hidden mt-4 space-y-4">
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <label class="text-sm font-bold">結果月份<select id="regrade-month" class="w-full p-3 border rounded-xl bg-white mt-1" onchange="regradeMonthChanged()"></select></label>
+                        <label class="text-sm font-bold">測驗梯次<select id="regrade-round" class="w-full p-3 border rounded-xl bg-white mt-1" onchange="regradeInvalidate()"><option value="">全部梯次</option></select></label>
+                        <label class="text-sm font-bold">科目<select id="regrade-subject" class="w-full p-3 border rounded-xl bg-white mt-1" onchange="regradeInvalidate()"><option value="">全部科目</option></select></label>
+                    </div>
+                    <button type="button" onclick="regradePreview()" id="regrade-preview" class="btn-primary rounded-xl px-4 py-3 text-sm font-bold">預覽重新判讀</button>
+                    <div id="regrade-status" role="status" class="whitespace-pre-wrap text-sm text-slate-600"></div>
+                    <div id="regrade-result" class="hidden space-y-3">
+                        <div id="regrade-totals" class="text-sm font-bold"></div>
+                        <p class="text-xs text-amber-700">請確認所選梯次均適用目前題庫。缺原始收件、題目或選項內容不同的考卷不會自動修改。</p>
+                        <div class="flex gap-2 items-center"><button type="button" onclick="regradeSelectAll(true)" class="border rounded-xl px-3 py-2 text-sm font-bold">全選可更新</button><button type="button" onclick="regradeSelectAll(false)" class="border rounded-xl px-3 py-2 text-sm font-bold">取消全選</button><span id="regrade-count" class="text-xs text-slate-500 ml-auto"></span></div>
+                        <div class="overflow-x-auto border rounded-xl"><table class="w-full text-sm text-left" style="min-width:660px"><thead class="bg-slate-50"><tr><th class="p-2">確認</th><th class="p-2">組別／姓名</th><th class="p-2">科目／梯次</th><th class="p-2">原分</th><th class="p-2">新分</th><th class="p-2">差異</th><th class="p-2">狀態</th></tr></thead><tbody id="regrade-rows"></tbody></table></div>
+                        <label class="flex items-start gap-2 text-sm font-bold"><input type="checkbox" id="regrade-confirm" onchange="regradeSync()" class="mt-1">我已確認所選考卷皆適用最新題庫，同意更新既有正式分數及答題明細（保留原始收件）。</label>
+                        <button type="button" id="regrade-apply" onclick="regradeApply()" disabled class="btn-primary rounded-xl px-4 py-3 text-sm font-bold disabled:opacity-40">確認更新正式成績</button>
+                    </div>
+                </div>
+            </div>
         </section>
     </main>
 
@@ -2064,6 +2087,7 @@
             const isAdminOrTeacher = quizCanManage();
             document.getElementById('quiz-config-container')?.classList.toggle('hidden',!isAdminOrTeacher);
             document.getElementById('quiz-drive-settings')?.classList.toggle('hidden',!v3IsAdmin());
+            document.getElementById('quiz-regrade-panel')?.classList.toggle('hidden',!v3IsAdmin());
             document.getElementById('quiz-save-btn').textContent=v3IsAdmin()?'儲存系統設定':'儲存測驗時段';
             const isLeader = ['LEADER', '組長'].some(x => r.includes(x.toUpperCase()));
 
@@ -4043,6 +4067,96 @@
             } catch(e) {toast(e.message,true);document.getElementById('v3-import-preview').textContent='同步失敗：'+e.message+'。請重新檢查名單。';}
         }
 
+        // Monthly score regrade: only an ADMIN can preview and explicitly apply.
+        let regradeRows=[],regradeChecked=new Set(),regradeBusy=false,regradeMonthsLoaded=false;
+        const rg=id=>document.getElementById('regrade-'+id);
+        function regradeState(text){rg('status').textContent=text;}
+        async function regradeAPI(action,body={}){
+            const control=new AbortController(),timer=setTimeout(()=>control.abort(),55000);
+            try{
+                const res=await fetch(APPS_SCRIPT_URL,{method:'POST',body:JSON.stringify({action,...body}),signal:control.signal});
+                if(!res.ok)throw Error('連線失敗 HTTP '+res.status);
+                const data=await res.json();if(!data.success)throw Error(data.error||'後端尚未部署最新版本');return data;
+            }finally{clearTimeout(timer);}
+        }
+        function regradeFilters(){return {month:rg('month').value,round:rg('round').value,subject:rg('subject').value};}
+        function regradeInvalidate(){
+            regradeRows=[];regradeChecked.clear();rg('confirm').checked=false;rg('result').classList.add('hidden');rg('rows').replaceChildren();regradeSync();
+        }
+        function regradeMonthChanged(){
+            rg('round').replaceChildren(new Option('全部梯次',''));rg('subject').replaceChildren(new Option('全部科目',''));
+            regradeInvalidate();regradeState('請按「預覽重新判讀」。');
+        }
+        async function regradeToggle(){
+            if(!v3IsAdmin()||regradeBusy)return;
+            const open=rg('content').classList.contains('hidden');
+            rg('content').classList.toggle('hidden',!open);rg('toggle').textContent=open?'收合':'展開';
+            if(open&&!regradeMonthsLoaded){
+                regradeBusy=true;regradeSync();regradeState('正在讀取正式結果月份…');
+                try{const data=await regradeAPI('adminRegradeMonths');
+                  rg('month').replaceChildren(...(data.months||[]).map(m=>new Option(m,m)));regradeMonthsLoaded=true;regradeMonthChanged();
+                  if(!data.months?.length)regradeState('尚無正式成績月份。');
+                }catch(e){regradeState('無法讀取：'+e.message);}
+                finally{regradeBusy=false;regradeSync();}
+            }
+        }
+        function regradeSync(){
+            const count=regradeRows.filter(r=>r.status==='ready'&&regradeChecked.has(r.submissionId)).length;
+            rg('count').textContent='已選 '+count+' 筆';
+            rg('apply').disabled=regradeBusy||!count||!rg('confirm').checked;
+            ['month','round','subject','preview','confirm','toggle'].forEach(id=>rg(id).disabled=regradeBusy);
+            rg('rows').querySelectorAll('input').forEach(e=>{const r=regradeRows[Number(e.dataset.index)];e.disabled=regradeBusy||r?.status!=='ready';e.checked=!!r&&regradeChecked.has(r.submissionId)&&r.status==='ready';});
+        }
+        function regradeSelectAll(on){
+            if(regradeBusy)return;regradeChecked.clear();if(on)regradeRows.filter(r=>r.status==='ready').forEach(r=>regradeChecked.add(r.submissionId));rg('confirm').checked=false;regradeSync();
+        }
+        function regradeDraw(){
+            const n=s=>regradeRows.filter(r=>r.status===s).length;
+            rg('totals').textContent='共 '+regradeRows.length+' 筆｜可更新 '+n('ready')+'｜無差異 '+n('same')+'｜需核對 '+n('blocked');
+            rg('rows').replaceChildren();
+            const cell=(v,style='p-2 border-b border-slate-100')=>{const td=document.createElement('td');td.className=style;td.textContent=v;return td;};
+            regradeRows.forEach((r,i)=>{
+                const tr=document.createElement('tr'),check=cell(''),box=document.createElement('input');box.type='checkbox';box.dataset.index=i;box.setAttribute('aria-label','選擇 '+r.group+' '+r.name+' '+r.quizType);
+                box.addEventListener('change',()=>{if(box.checked)regradeChecked.add(r.submissionId);else regradeChecked.delete(r.submissionId);rg('confirm').checked=false;regradeSync();});check.append(box);tr.append(check);
+                tr.append(cell(r.group+'／'+r.name),cell(r.quizType+'／'+(r.roundId||'無梯次')),cell(r.oldScore??'—'),cell(r.newScore??'—'),cell(r.delta==null?'—':(r.delta>0?'+':'')+r.delta,r.delta>0?'p-2 text-emerald-700 font-bold':r.delta<0?'p-2 text-rose-700 font-bold':'p-2'),cell((r.status==='ready'?'可更新：':r.status==='same'?'不變：':'待核對：')+r.reason+(r.changed?'（'+r.changed+' 題明細有差異）':'')));
+                rg('rows').append(tr);
+            });
+            rg('result').classList.remove('hidden');regradeSync();
+        }
+        async function regradePreview(){
+            if(!v3IsAdmin()||regradeBusy)return;
+            const filters=regradeFilters();if(!filters.month){regradeState('請先選擇月份');return;}
+            regradeInvalidate();regradeBusy=true;regradeSync();regradeState('正在比對原始收件及最新題庫，尚未更動成績…');
+            try{
+                const data=await regradeAPI('adminPreviewMonthRegrade',filters);
+                rg('round').replaceChildren(new Option('全部梯次',''),...(data.rounds||[]).map(r=>new Option(r,r)));
+                rg('subject').replaceChildren(new Option('全部科目',''),...(data.subjects||[]).map(s=>new Option(s,s)));
+                rg('round').value=filters.round;rg('subject').value=filters.subject;
+                regradeRows=data.rows||[];regradeDraw();
+                regradeState(data.rounds?.length>1&&!filters.round?'同月含多個梯次，建議依梯次篩選再預覽，確認它們均適用目前最新題庫。':'預覽完成，請勾選要更新的紀錄。正式成績尚未變更。');
+            }catch(e){regradeState('重新判讀失敗：'+e.message);}
+            finally{regradeBusy=false;regradeSync();}
+        }
+        async function regradeApply(){
+            if(!v3IsAdmin()||regradeBusy||!rg('confirm').checked)return;
+            const selected=regradeRows.filter(r=>r.status==='ready'&&regradeChecked.has(r.submissionId));
+            if(!selected.length||!confirm('確認依目前最新題庫更新 '+selected.length+' 筆已存在的正式成績？會保留原始收件及變更紀錄。'))return;
+            const filters=regradeFilters();regradeBusy=true;regradeSync();const messages=[];let updated=0;
+            try{
+                for(let i=0;i<selected.length;i+=10){
+                    const records=selected.slice(i,i+10).map(r=>({submissionId:r.submissionId,previewHash:r.previewHash}));
+                    regradeState('正在確認更新 '+(i+1)+'–'+Math.min(i+10,selected.length)+'／'+selected.length+'…');
+                    const data=await regradeAPI('adminApplyMonthRegrade',{...filters,records,confirmed:true});
+                    for(const result of data.results||[]){
+                        const row=selected.find(r=>r.submissionId===result.submissionId);
+                        messages.push((row?row.group+' '+row.name:result.submissionId)+'：'+result.message);
+                        if(result.status==='updated')updated++;
+                    }
+                }
+                regradeState('已確認更新 '+updated+'／'+selected.length+' 筆。\n'+messages.join('\n')+'\n再次更新前請重新預覽。');
+            }catch(e){regradeState('更新中止：'+e.message+'。部分紀錄可能已寫入，請檢查「考卷重判紀錄」，重新預覽確認。\n'+messages.join('\n'));}
+            finally{regradeBusy=false;regradeInvalidate();regradeSync();}
+        }
         // V3.2 使用者管理：所有操作由 GAS 驗證管理員權限。
         let v3UsersList=[],v3EditingUser=null,v3ImportPlan=null,v3UsersLoaded=false;
         function v3IsAdmin() {return ['ADMIN','管理員'].includes(String(currentUser?.role||'').trim().toUpperCase());}
