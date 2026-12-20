@@ -591,6 +591,21 @@
         .quiz-overview button{min-height:44px;border:1px solid #e1e8e7;border-radius:13px;background:#f8faf9;font-weight:800;color:#6d8080}
         .quiz-overview button.answered{background:#dff6ea;color:#1e826e;border-color:#b5e5d4}
         .quiz-overview button.current{outline:2px solid #4aaa93;outline-offset:1px}
+        .quiz-overview button.corrected{background:#fff0d5;color:#96510d;border-color:#eead58;box-shadow:inset 0 -3px #e9a34a}
+        .quiz-correction-ticker{position:sticky;top:var(--quiz-sticky-top,68px);z-index:35;margin:0 0 14px;display:flex;align-items:center;gap:7px;background:#fff4df;color:#825018;border:1px solid #efcc8e;border-radius:14px;padding:8px 10px;box-shadow:0 6px 16px rgba(130,80,24,.12)}
+        .quiz-correction-ticker.hidden{display:none!important}
+        .quiz-correction-ticker .ticker-label{font-size:11px;font-weight:900;flex:none;white-space:nowrap}
+        .quiz-ticker-message{display:block;min-width:0;flex:1;overflow:hidden;text-align:left;min-height:35px;font-size:13px;font-weight:800;line-height:1.5;padding:3px 0}
+        .quiz-ticker-message span{display:inline-block;white-space:nowrap}
+        .quiz-ticker-message.scrolling span{animation:quizTickerScroll 12s ease-in-out infinite}
+        .quiz-ticker-message:hover span,.quiz-ticker-message:focus span{animation-play-state:paused}
+        .quiz-ticker-arrow{width:28px;height:36px;flex:0 0 28px;border:1px solid #eed19c;border-radius:8px;font-weight:900;background:#fff9ee}
+        .quiz-ticker-arrow:disabled{opacity:.4}
+        @keyframes quizTickerScroll{0%,18%{transform:translateX(0)}75%,88%{transform:translateX(var(--ticker-overflow,0px))}100%{transform:translateX(0)}}
+        @media(prefers-reduced-motion:reduce){.quiz-ticker-message span{animation:none!important;white-space:normal}}
+        .quiz-correction-note{margin:8px 0;color:#96510d;font-weight:800;font-size:12px}
+        [data-quiz-photo]:empty{display:none}
+        .quiz-photo-error{font-size:13px;color:#a65b16;padding:10px;background:#fff4df;border-radius:10px}
         .quiz-page-card{background:#fbfcff;border:1px solid #edf0f4;border-radius:24px;padding:clamp(20px,4vw,32px);margin:20px 0}
         .quiz-page-card.hidden,.quiz-review-panel.hidden,.quiz-overview.hidden,#quiz-question-panel.hidden{display:none!important}
         .quiz-page-meta{font-size:12px;font-weight:800;color:#7b8c9d;margin-bottom:18px}
@@ -1717,7 +1732,7 @@
                 checkAttendance();
                 checkLocationPermission();
             }
-            if (viewName === 'quiz' && currentUser) loadQuizConfigs();
+            if (viewName === 'quiz' && currentUser) {loadQuizConfigs();quizLivePoll();}
             if (viewName === 'results' && currentUser) loadHistoryData();
             if (viewName === 'admin' && currentUser) { loadAdminDashboard(true); v3InitUsersPanel(); }
             if (viewName === 'questions' && currentUser) loadQuestionsView();
@@ -3374,36 +3389,44 @@
 
         async function startQuizFlow() {
             if(quizSubmitting)return toast('考卷提交中，請稍候',true);
+            if(quizStarting)return;
             if (!currentQuizOpenStatus) return toast('非開放時段', true);
             const type = document.getElementById('quiz-type-select')?.value; if (!type) return toast('請選科目', true);
+            quizStarting=true;
             try {
                 const statusRes = await fetch(`${APPS_SCRIPT_URL}?action=getQuizStatus`);
                 const status = await statusRes.json();
                 if (!status.success) throw new Error(status.error || '無法確認測驗梯次');
                 if (!status.open) throw new Error('測驗目前未開放');
                 activeQuizRoundId = status.roundId;
-                if(await quizRecoverPending(status.roundId))return;
+                if(await quizRecoverPending(status.roundId)){quizStarting=false;return;}
 
-            } catch (err) { toast('無法開始測驗：' + (err.message || String(err)), true); return; }
+            } catch (err) { quizStarting=false;toast('無法開始測驗：' + (err.message || String(err)), true); return; }
             document.getElementById('quiz-init').classList.add('hidden'); document.getElementById('quiz-main').classList.remove('hidden');
             try {
-                const res = await fetch(`${APPS_SCRIPT_URL}?action=getQuizQuestions&quizType=${encodeURIComponent(type)}`);
+                const res = await fetch(`${APPS_SCRIPT_URL}?action=getQuizQuestions&quizType=${encodeURIComponent(type)}&live=1&roundId=${encodeURIComponent(activeQuizRoundId)}`);
                 if (!res.ok) throw new Error('題庫連線失敗（HTTP ' + res.status + '）');
                 const result = await res.json();
+                if(result.roundChanged)throw Error('測驗梯次已變更，請重新選擇考卷');
                 if (!result.success || !Array.isArray(result.data) || !result.data.length)
                     throw new Error(result.error || '題庫沒有可用題目');
-                quizData = result.data;
+                quizLiveStop();
+                quizLiveSupported=result.liveSupported===true;
+                quizLiveType=type;quizLiveRevision=String(result.revision||'');
+                quizData = result.data.map(q=>({...q,options:quizLiveUnique(q.options)}));
                 quizLocked=false;
                 renderQuiz();
+                if(quizLiveSupported)quizLiveStart();
             } catch (e) {
                 console.error('考卷載入失敗：', e);
                 toast('讀取考卷失敗：' + (e.message || String(e)), true);
                 document.getElementById('quiz-init').classList.remove('hidden');
                 document.getElementById('quiz-main').classList.add('hidden');
-            }
+            } finally {quizStarting=false;}
         }
-        let quizCurrentIndex=0, quizLocked=false, quizSubmitting=false;
+        let quizCurrentIndex=0, quizLocked=false, quizSubmitting=false, quizStarting=false;
         function quizResetAfterReceipt() {
+            quizLiveStop();
             quizData=[]; quizCurrentIndex=0; quizLocked=false;
             const content=document.getElementById('quiz-content'); if(content)content.innerHTML='';
             document.getElementById('quiz-main')?.classList.add('hidden');
@@ -3426,7 +3449,7 @@
             const single=['single','radio','單選','單選題'].includes(type);
             if(fill)return document.getElementById('q'+(i+1)+'-input')?.value.trim()||'未作答';
             if(single)return document.querySelector('input[name="q'+(i+1)+'"]:checked')?.value||'未作答';
-            return Array.from(document.querySelectorAll('input[name="q'+(i+1)+'"]:checked')).map(el=>el.value).sort().join(', ')||'未作答';
+            return quizLiveUnique(Array.from(document.querySelectorAll('input[name="q'+(i+1)+'"]:checked')).map(el=>el.value)).sort().join(', ')||'未作答';
         }
         function quizSaveDraft() {
             if(quizLocked)return;
@@ -3434,7 +3457,7 @@
             try {
                 const answers=quizData.map((q,i)=>quizAnswerValue(i));
                 const selections=quizData.map((q,i)=>Array.from(document.querySelectorAll('input[name="q'+(i+1)+'"]:checked')).map(el=>el.value));
-                localStorage.setItem(quizDraftKey(),JSON.stringify({answers,selections,questions:quizData.map(q=>String(q.question||''))}));
+                localStorage.setItem(quizDraftKey(),JSON.stringify({answers,selections,questions:quizData.map(q=>String(q.question||'')),photos:quizData.map(q=>String(q.photo||'')),corrected:[...quizLiveNotices.keys()].filter(Number.isInteger)}));
             }catch(err){console.warn('考卷暫存失敗',err);}
             quizUpdateProgress();
         }
@@ -3443,6 +3466,8 @@
                 const draft=JSON.parse(localStorage.getItem(quizDraftKey())||'null');
                 if(!draft||!Array.isArray(draft.answers)||!Array.isArray(draft.questions))return;
                 if(draft.questions.length!==quizData.length||draft.questions.some((q,i)=>q!==String(quizData[i].question||'')))return;
+                if(Array.isArray(draft.corrected))draft.corrected.filter(i=>Number.isInteger(i)&&i>=0&&i<quizData.length).forEach(i=>quizLiveNotices.set(i,'第 '+(i+1)+' 題圖片曾修正，請重新確認作答。'));
+                if(Array.isArray(draft.photos))draft.photos.forEach((photo,i)=>{if(i<quizData.length&&String(photo||'')!==String(quizData[i].photo||''))quizLiveNotices.set(i,'第 '+(i+1)+' 題圖片已修正，請重新確認作答。');});
                 draft.answers.forEach((answer,i)=>{
                     if(!answer||answer==='未作答')return;
                     const field=document.getElementById('q'+(i+1)+'-input');
@@ -3465,6 +3490,7 @@
                 const i=Number(button.dataset.quizJump);
                 button.classList.toggle('answered',quizAnswerValue(i)!=='未作答');
                 button.classList.toggle('current',i===quizCurrentIndex);
+                button.classList.toggle('corrected',quizLiveNotices.has(i));
                 button.setAttribute('aria-current',i===quizCurrentIndex?'step':'false');
             });
         }
@@ -3510,6 +3536,13 @@
             }
             quizCurrentIndex=0;
             let h=`<div class="quiz-pager-shell">
+                <div id="quiz-correction-ticker" class="quiz-correction-ticker hidden" aria-label="考卷修正通知">
+                    <span class="ticker-label">📢 考卷修正</span>
+                    <button class="quiz-ticker-arrow" type="button" onclick="quizTickerStep(-1)" aria-label="上一則修正通知">‹</button>
+                    <button class="quiz-ticker-message" type="button" id="quiz-ticker-message" onclick="quizTickerJump()"><span id="quiz-ticker-text"></span></button>
+                    <button class="quiz-ticker-arrow" type="button" onclick="quizTickerStep(1)" aria-label="下一則修正通知">›</button>
+                </div>
+                <span id="quiz-ticker-live" class="sr-only" aria-live="polite"></span>
                 <div class="quiz-pager-top"><div><strong>✏️ 隨堂測驗</strong><small>一次載入全部題目，切換不需重新連線</small></div><span id="quiz-page-count">第 1 / ${quizData.length} 題</span></div>
                 <div class="quiz-progress-track"><div id="quiz-progress-bar"></div></div>
                 <div class="quiz-progress-tools"><span id="quiz-progress-count">已作答 0 / ${quizData.length} 題</span><button type="button" onclick="quizToggleOverview()">▦ 題目導覽</button></div>
@@ -3517,9 +3550,7 @@
                 <div id="quiz-question-panel">`;
             quizData.forEach((q,i)=>{
                 const qId='q'+(i+1);
-                const photo=String(q.photo||'');
-                const imgHtml=photo&&(photo.includes('http')||(photo.length>20&&!photo.includes(' ')))?
-                    `<img src="${quizEscape(convertToDirectLink(photo))}" class="quiz-image" alt="題目圖片" onerror="this.style.display='none'">`:'';
+
                 const type=String(q.type||'single').toLowerCase();
                 const fill=q.isBonus===true||['fill','text','填充','填空','默寫','默寫題'].includes(type);
                 const single=['single','radio','單選','單選題'].includes(type);
@@ -3530,7 +3561,7 @@
                         `<textarea id="${qId}-input" rows="5" class="w-full p-4 bg-slate-50 border rounded-2xl" placeholder="請在這裡默寫內容"></textarea>`:
                         `<input type="text" id="${qId}-input" class="w-full p-4 bg-slate-50 border rounded-2xl" placeholder="請輸入答案">`;
                 }else {
-                    const options=Array.isArray(q.options)?[...q.options]:[];
+                    const options=quizLiveUnique(q.options);
                     for(let j=options.length-1;j>0;j--){const k=Math.floor(Math.random()*(j+1));[options[j],options[k]]=[options[k],options[j]];}
                     opts=options.map((o,j)=>`<label class="quiz-answer-option">
                         <input type="${single?'radio':'checkbox'}" name="${qId}" value="${quizEscape(o)}">
@@ -3539,7 +3570,7 @@
                 }
                 h+=`<article data-quiz-question class="quiz-page-card ${i?'hidden':''}">
                     <div class="quiz-page-meta"><span>${q.isBonus?'填充題':fill?(isWriting?'默寫題':'填充題'):(single?'單選題':'複選題')}</span><span>第 ${i+1} 題</span></div>
-                    <h3>${quizEscape(q.question)}</h3>${imgHtml}<div class="quiz-page-options">${opts}</div>
+                    <h3>${quizEscape(q.question)}</h3><div data-quiz-correction-note class="quiz-correction-note hidden">此題圖片曾修正，請重新確認答案。</div><div data-quiz-photo></div><div class="quiz-page-options">${opts}</div>
                 </article>`;
             });
             h+=`<div class="quiz-page-actions"><button type="button" id="quiz-prev-btn" onclick="quizGoTo(quizCurrentIndex-1)" disabled>← 上一題</button>
@@ -3552,12 +3583,150 @@
                     <button type="button" onclick="handleQuizSubmit()" id="quiz-final-btn" class="btn-primary">確認提交考卷</button>
                 </div></div>`;
             content.innerHTML=h;
+            quizData.forEach((q,i)=>quizSetPhoto(i,q.photo));
             content.addEventListener('input',quizSaveDraft);
             content.addEventListener('change',quizSaveDraft);
             quizRestoreDraft();
+            quizTickerRender();
             quizUpdateProgress();
             window.scrollTo(0,0);
         }
+        // Lightweight live photo synchronization. Never re-render the question or reset answers.
+        let quizLiveSupported=false,quizLiveRevision='',quizLiveType='',quizLiveTimer=null,quizTickerTimer=null,quizLiveEpoch=0,quizLivePolling=false,quizLiveFailures=0,quizTickerIndex=0;
+        let quizLiveNotices=new Map();
+        function quizLiveUnique(values) {return [...new Set((Array.isArray(values)?values:[]).map(String).map(v=>v.trim()).filter(Boolean))];}
+        function quizLiveLayoutSame(old,next){
+            if(!old||!next)return false;
+            return String(old.question||'')===String(next.question||'')&&String(old.type||'single').toLowerCase().trim()===String(next.type||'single').toLowerCase().trim()&&!!old.isBonus===!!next.isBonus&&JSON.stringify(quizLiveUnique(old.options).sort())===JSON.stringify(quizLiveUnique(next.options).sort());
+        }
+        function quizLiveStop(){
+            quizLiveEpoch++;
+            if(quizLiveTimer)clearInterval(quizLiveTimer);
+            if(quizTickerTimer)clearInterval(quizTickerTimer);
+            quizLiveTimer=null;quizTickerTimer=null;quizLivePolling=false;quizLiveSupported=false;quizLiveRevision='';quizLiveType='';quizLiveFailures=0;quizTickerIndex=0;quizLiveNotices=new Map();
+        }
+        function quizLiveVisible(){
+            const view=document.getElementById('view-quiz'),main=document.getElementById('quiz-main');
+            return !!(quizLiveSupported&&!quizStarting&&!quizLocked&&!quizSubmitting&&currentUser&&activeQuizRoundId&&quizData.length&&view&&!view.classList.contains('hidden-view')&&main&&!main.classList.contains('hidden')&&!document.hidden);
+        }
+        function quizLiveStart(){
+            if(quizLiveTimer)clearInterval(quizLiveTimer);
+            if(quizTickerTimer)clearInterval(quizTickerTimer);
+            // Spread student requests across a five-second window, rather than synchronizing every browser.
+            quizLiveTimer=setInterval(quizLivePoll,28000+Math.floor(Math.random()*5000));
+            quizTickerTimer=setInterval(()=>{
+                if(!quizLiveVisible()||quizLiveNotices.size<2||window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+                const ticker=document.getElementById('quiz-correction-ticker');
+                if(ticker?.matches(':hover')||ticker?.contains(document.activeElement))return;
+                quizTickerStep(1);
+            },15000);
+        }
+        function quizPhotoAddress(value){
+            const raw=String(value||'').trim();if(!raw)return '';
+            try {const url=new URL(convertToDirectLink(raw));return ['https:','http:'].includes(url.protocol)?url.href:'';}catch(_){return '';}
+        }
+        function quizSetPhoto(i,value){
+            const article=document.querySelectorAll('[data-quiz-question]')[i],box=article?.querySelector('[data-quiz-photo]');
+            if(!box)return;
+            box.replaceChildren();
+            const src=quizPhotoAddress(value);
+            if(!src){if(value){const note=document.createElement('p');note.className='quiz-photo-error';note.textContent='圖片網址無法使用，請聯絡管理員。';box.append(note);}return;}
+            const img=document.createElement('img');
+            img.className='quiz-image';img.alt='第 '+(i+1)+' 題圖片';img.loading='lazy';
+            img.addEventListener('error',()=>{
+                if(!img.isConnected)return;
+                const note=document.createElement('p');note.className='quiz-photo-error';note.textContent='圖片暫時無法載入，請點擊重試。';
+                const retry=document.createElement('button');retry.type='button';retry.textContent=' 重試圖片';retry.className='underline font-bold';retry.addEventListener('click',()=>quizSetPhoto(i,quizData[i]?.photo));note.append(retry);
+                box.replaceChildren(note);
+            },{once:true});
+            img.src=src;box.append(img);
+        }
+        function quizTickerItems(){return [...quizLiveNotices.entries()];}
+        function quizTickerRender(){
+            const ticker=document.getElementById('quiz-correction-ticker'),button=document.getElementById('quiz-ticker-message'),span=document.getElementById('quiz-ticker-text');
+            if(!ticker||!button||!span)return;
+            const items=quizTickerItems();
+            ticker.classList.toggle('hidden',!items.length);
+            document.querySelectorAll('[data-quiz-question]').forEach((article,i)=>article.querySelector('[data-quiz-correction-note]')?.classList.toggle('hidden',!quizLiveNotices.has(i)));
+            if(!items.length)return;
+            quizTickerIndex=(quizTickerIndex%items.length+items.length)%items.length;
+            const [key,message]=items[quizTickerIndex];
+            ticker.style.setProperty('--quiz-sticky-top',Math.ceil(document.querySelector('body > header')?.getBoundingClientRect().height||68)+'px');
+            span.textContent=message;
+            button.title=Number.isInteger(key)?'點擊跳到修正題目：'+message:message;
+            button.setAttribute('aria-label',button.title);
+            button.classList.remove('scrolling');
+            ticker.querySelectorAll('.quiz-ticker-arrow').forEach(el=>el.disabled=items.length<2||quizLocked);
+            requestAnimationFrame(()=>{
+                const overflow=Math.max(0,span.scrollWidth-button.clientWidth+6);
+                button.style.setProperty('--ticker-overflow',-overflow+'px');
+                button.classList.toggle('scrolling',overflow>6);
+            });
+        }
+        function quizTickerStep(delta){if(quizLocked||!quizLiveNotices.size)return;quizTickerIndex+=delta;quizTickerRender();}
+        function quizTickerJump(){if(quizLocked)return;const item=quizTickerItems()[quizTickerIndex];if(item&&Number.isInteger(item[0]))quizGoTo(item[0]);}
+        function quizLiveNotice(key,message){
+            const changed=quizLiveNotices.get(key)!==message;
+            quizLiveNotices.set(key,message);
+            if(changed){
+                quizTickerIndex=quizTickerItems().findIndex(item=>item[0]===key);
+                const status=document.getElementById('quiz-ticker-live');if(status)status.textContent=message;
+            }
+            quizTickerRender();quizUpdateProgress();
+        }
+        function quizLiveApplyData(data){
+            if(!Array.isArray(data)||data.length!==quizData.length||data.some((q,i)=>!quizLiveLayoutSame(quizData[i],q))){
+                quizLiveNotice('structure','題庫文字、題型或選項內容有變更，已保留本次作答，請聯絡管理員核對。');
+                return false;
+            }
+            quizLiveNotices.delete('structure');
+            const modified=[];
+            data.forEach((q,i)=>{
+                const photo=String(q.photo||'');
+                if(photo!==String(quizData[i].photo||'')){
+                    quizData[i].photo=photo;
+                    quizSetPhoto(i,photo);
+                    modified.push(i);quizLiveNotices.set(i,'第 '+(i+1)+' 題圖片已修正，請重新確認作答。');
+                }
+            });
+            if(modified.length){
+                quizTickerIndex=quizTickerItems().findIndex(item=>item[0]===modified[0]);
+                const status=document.getElementById('quiz-ticker-live');
+                if(status)status.textContent=modified.map(i=>'第 '+(i+1)+' 題').join('、')+'圖片已修正，請重新確認作答。';
+                // Save the unchanged answers and the notice markers for refresh recovery.
+                quizSaveDraft();
+            }
+            quizTickerRender();quizUpdateProgress();
+            return true;
+        }
+        async function quizLivePoll(){
+            if(!quizLiveVisible()||quizLivePolling)return;
+            quizLivePolling=true;
+            const epoch=quizLiveEpoch,round=activeQuizRoundId,type=quizLiveType,owner=currentUser.token;
+            const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
+            try{
+                const url=APPS_SCRIPT_URL+'?action=getQuizLiveUpdate&quizType='+encodeURIComponent(type)+'&roundId='+encodeURIComponent(round)+'&revision='+encodeURIComponent(quizLiveRevision);
+                const response=await fetch(url,{signal:controller.signal});
+                if(!response.ok)throw Error('同步連線失敗');
+                const result=await response.json();
+                if(epoch!==quizLiveEpoch||round!==activeQuizRoundId||owner!==currentUser?.token||!quizLiveVisible())return;
+                if(!result.success||result.liveSupported!==true)throw Error(result.error||'同步服務尚未啟用');
+                quizLiveFailures=0;quizLiveNotices.delete('network');
+                if(result.roundChanged||result.roundId!==round){quizLiveNotice('round','測驗梯次已變更，請保留目前作答並聯絡管理員。');return;}
+                quizLiveNotices.delete('round');
+                if(Array.isArray(result.data)){
+                    quizLiveApplyData(result.data);
+                    quizLiveRevision=String(result.revision||'');
+                }else{quizTickerRender();quizUpdateProgress();}
+            }catch(e){
+                if(epoch===quizLiveEpoch&&quizLiveVisible()&&++quizLiveFailures>=2)quizLiveNotice('network','暫時無法同步題目圖片，已保留作答；連線恢復後會自動更新。');
+            }finally{
+                clearTimeout(timer);
+                if(epoch===quizLiveEpoch)quizLivePolling=false;
+            }
+        }
+        document.addEventListener('visibilitychange',()=>{if(!document.hidden)quizLivePoll();});
+        window.addEventListener('resize',()=>{if(quizLiveNotices.size)quizTickerRender();});
         function quizPendingKey(roundId) {
             return 'quiz_pending_'+[roundId,currentUser.group,currentUser.name].map(encodeURIComponent).join('_');
         }
