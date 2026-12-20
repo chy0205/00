@@ -1291,8 +1291,15 @@ function v2Get(e) {
       const roundId=v4QuizRound();
       return JSONResponse({success:true,roundId,open:v4QuizWindow(handleGetConfig()),submitted:false});
     }
-    if(action==='getQuizQuestions') {
+    if(action==='getQuizQuestions' || action==='getQuizLiveUpdate') {
       v2Require(session,['admin','teacher','leader','student','publisher']);
+      if(action==='getQuizLiveUpdate'||String(p.live)==='1') {
+        const roundId=v4QuizRound();
+        if(String(p.roundId||'')!==roundId)return JSONResponse({success:true,liveSupported:true,roundChanged:true,roundId});
+        if(action==='getQuizQuestions'&&!v4QuizWindow(handleGetConfig()))throw Error('測驗目前未開放');
+        const view=quizLiveView_(String(p.quizType||''),roundId,action==='getQuizQuestions');
+        return JSONResponse({...view,liveSupported:true,roundId,data:String(p.revision||'')===view.revision?undefined:view.data});
+      }
       return JSONResponse({success:true,data:v2QuizQuestions(String(p.quizType||''))});
     }
     if(action==='getAttendanceReport') {v2Require(session,['admin','teacher','leader']); p.role=session.role;p.group=session.group;}
@@ -1348,19 +1355,46 @@ function v2QuizQuestions(type) {
   }
   return [...read(ids['隨堂']),...read(ids[type])];
 }
+// Live quiz: the browser gets display-only data; the server always grades by the latest bank.
+function quizLiveUnique_(values) {
+  return [...new Set([].concat(values||[]).map(String).map(v=>v.trim()).filter(Boolean))];
+}
+function quizLivePublic_(q) {
+  return {question:String(q.question||''),type:String(q.type||'single').toLowerCase().trim(),options:quizLiveUnique_(q.options),photo:String(q.photo||''),isBonus:!!q.isBonus};
+}
+function quizLiveLayoutSame_(sent,actual) {
+  const x=quizLivePublic_(sent),y=quizLivePublic_(actual);
+  return x.question===y.question&&x.type===y.type&&x.isBonus===y.isBonus&&JSON.stringify(x.options.slice().sort())===JSON.stringify(y.options.slice().sort());
+}
+function quizLiveView_(type,roundId,fresh) {
+  if(!['隨堂','論語','性理','道德經','六祖'].includes(type))throw Error('不支援的測驗科目');
+  const key='QUIZ_LIVE_DISPLAY_V1_'+roundId+'_'+type,cache=CacheService.getScriptCache();
+  if(!fresh){
+    try{const saved=cache.get(key);if(saved)return JSON.parse(saved);}catch(_){}
+  }
+  const data=v2QuizQuestions(type).map(quizLivePublic_);
+  if(!data.length)throw Error('題庫沒有可用題目');
+  const revision=Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,JSON.stringify(data),Utilities.Charset.UTF_8).map(x=>('0'+(x&255).toString(16)).slice(-2)).join('');
+  const result={success:true,data,revision};
+  try{cache.put(key,JSON.stringify(result),15);}catch(_){}
+  return result;
+}
 function v2VerifyQuiz(p) {
   const sent=JSON.parse(p.quizDataJson||'[]'),answers=JSON.parse(p.userAnswersJson||'[]');
   const actual=v2QuizQuestions(String(p.quizType||''));
-  if(!Array.isArray(sent)||!Array.isArray(answers)||sent.length!==actual.length||answers.length!==actual.length) throw Error('題庫已更新，請重新載入考卷');
+  if(!Array.isArray(sent)||!Array.isArray(answers)||sent.length!==actual.length||answers.length!==actual.length||!actual.length)throw Error('題庫題數已變更，原作答已保留於本機；請勿重新整理，聯絡管理員核對');
   actual.forEach((q,i)=>{
-    const a=sent[i];
-    if(String(a.question)!==q.question || Number(a.score)!==q.score ||
-       JSON.stringify([].concat(a.answer).map(String))!==JSON.stringify(q.answer) ||
-       Boolean(a.isBonus)!==q.isBonus) throw Error('題目資料驗證失敗，請重新載入考卷');
+    const a=sent[i],u=answers[i];
+    // 題目、題型、加分旗標及不同選項內容必須一致；圖片、正解、配分、重複選項或答案不影響收件。
+    if(!a||!quizLiveLayoutSame_(a,q))throw Error('題目結構已變更（第 '+(i+1)+' 題），原作答已保留於本機，請聯絡管理員核對');
+    if(!u||typeof u.userAnswer!=='string'||u.userAnswer.length>10000||(u.question!=null&&String(u.question)!==q.question))throw Error('作答資料格式不符：第 '+(i+1)+' 題');
   });
-  // 不再信任前端提供的正解、配分、加分旗標與圖片網址。
-  p.quizDataJson=JSON.stringify(actual);
-  p.userAnswersJson=JSON.stringify(answers.map((a,i)=>({...a,isBonus:actual[i].isBonus})));
+  // 使用伺服器真實最新答案、配分及圖片；去除同題完全相同的答案與選項。
+  const normalized=actual.map(q=>({...q,answer:quizLiveUnique_(q.answer),options:quizLiveUnique_(q.options)}));
+  p.quizDataJson=JSON.stringify(normalized);
+  p.userAnswersJson=JSON.stringify(answers.map((u,i)=>({question:normalized[i].question,userAnswer:u.userAnswer.trim()||'未作答',isBonus:normalized[i].isBonus,photo:normalized[i].photo})));
+  // 認證憑證只用於驗證，不應寫進收件備份。
+  delete p.token;
 }
 
 const QUIZ_RECEIPTS_SHEET='考卷收件備份';
