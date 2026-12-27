@@ -969,10 +969,10 @@ const V2_TZ = 'Asia/Taipei';
 const V2_SESSION_SECONDS = 3 * 60 * 60;
 // Multiple roles use one canonical comma-separated cell; exact aliases only.
 // Primary role keeps the old scope checks compatible; permission checks use the full set.
-const V2_ROLE_ORDER=['admin','teacher','leader','student','publisher'];
-const V2_ROLE_NAMES={admin:'ADMIN',teacher:'TEACHER',leader:'LEADER',student:'學員',publisher:'發布員'};
+const V2_ROLE_ORDER=['admin','teacher','leader','student','publisher','password_reset'];
+const V2_ROLE_NAMES={admin:'ADMIN',teacher:'TEACHER',leader:'LEADER',student:'學員',publisher:'發布員',password_reset:'重設密碼'};
 function v2RoleParse_(value) {
-  const aliases={ADMIN:'admin','管理員':'admin',TEACHER:'teacher','老師':'teacher','教師':'teacher',LEADER:'leader','組長':'leader',STUDENT:'student',MEMBER:'student','學員':'student','組員':'student',PUBLISHER:'publisher','發布員':'publisher','發佈員':'publisher'};
+  const aliases={ADMIN:'admin','管理員':'admin',TEACHER:'teacher','老師':'teacher','教師':'teacher',LEADER:'leader','組長':'leader',STUDENT:'student',MEMBER:'student','學員':'student','組員':'student',PUBLISHER:'publisher','發布員':'publisher','發佈員':'publisher',PASSWORD_RESET:'password_reset',RESET_PASSWORD:'password_reset','重設密碼':'password_reset','重設密碼權限':'password_reset'};
   const parts=(Array.isArray(value)?value:[value]).flatMap(v=>String(v==null?'':v).split(/[,，、/／|｜+＋;；&＆\r\n]+/)).map(v=>v.trim().toUpperCase()).filter(Boolean);
   const invalid=parts.filter(v=>!Object.prototype.hasOwnProperty.call(aliases,v));
   const roles=V2_ROLE_ORDER.filter(k=>parts.some(v=>aliases[v]===k));
@@ -981,7 +981,8 @@ function v2RoleParse_(value) {
 function v2Roles(role) {
   const parsed=v2RoleParse_(role);
   // Fail closed for an invalid legacy field: never grant a partial privileged role.
-  return parsed.invalid.length||!parsed.roles.length?['student']:parsed.roles;
+  if(parsed.invalid.length||!parsed.roles.length)return ['student'];
+  return parsed.roles.length===1&&parsed.roles[0]==='password_reset'?['student','password_reset']:parsed.roles;
 }
 function v2Role(role) {
   const levels=v2Roles(role);
@@ -990,7 +991,8 @@ function v2Role(role) {
 function v2CanonicalRoles_(role) {
   const parsed=v2RoleParse_(role);
   if(parsed.invalid.length||!parsed.roles.length)throw Error('請至少選擇一個有效的使用者權限');
-  return parsed.roles.map(k=>V2_ROLE_NAMES[k]).join(',');
+  const roles=parsed.roles.length===1&&parsed.roles[0]==='password_reset'?['student','password_reset']:parsed.roles;
+  return roles.map(k=>V2_ROLE_NAMES[k]).join(',');
 }
 function v2B64(bytes) { return Utilities.base64EncodeWebSafe(bytes).replace(/=+$/,''); }
 function v2Bytes(s) { return Utilities.newBlob(String(s)).getBytes(); }
@@ -1244,13 +1246,59 @@ function syncUsersABToScriptProperties() {
   Logger.log(JSON.stringify(result));
   return result;
 }
+// 重設密碼是獨立授權：委派者可重設既有非管理員帳號，不可修改身分、權限或 LINE 綁定。
+function v3PasswordResetActor_(user,adminOnly=false) {
+  const allowed=adminOnly?['admin']:['admin','password_reset'];
+  v2Require(user,allowed);
+  const actor=v3GetUser(user.group,user.name);
+  if(!actor||!actor[2])throw Error('登入帳號不存在或未註冊');
+  const current={...user,group:String(actor[0]),name:String(actor[1]),role:String(actor[3]||'學員'),level:v2Role(actor[3])};
+  v2Require(current,allowed);
+  return current;
+}
+function v3PasswordResetAllowed_(user,record) {
+  if(!record||!user)return false;
+  if(v2HasAny_(user,['admin']))return true;
+  if(!v2HasAny_(user,['password_reset']))return false;
+  const target=v2RoleParse_(record[3]||'學員');
+  // 不明權限一律交由管理員；任何含 ADMIN 的複合角色都禁止被委派者重設。
+  return !target.invalid.length&&target.roles.length>0&&!target.roles.includes('admin');
+}
+function v3PasswordResetList_(user) {
+  if(!v3UsersEnabled())throw Error('請先完成 USERS 遷移');
+  const actor=v3PasswordResetActor_(user);
+  return {success:true,data:v3AllUsers().filter(row=>v3PasswordResetAllowed_(actor,row)).map(row=>({
+    group:String(row[0]),name:String(row[1]),role:String(row[3]||'學員'),registered:!!String(row[2]||'')
+  })).sort((a,b)=>a.group.localeCompare(b.group,'zh-Hant')||a.name.localeCompare(b.name,'zh-Hant'))};
+}
+function v3PasswordReset_(p,user,adminOnly=false) {
+  v2Require(user,adminOnly?['admin']:['admin','password_reset']);
+  if(!v3UsersEnabled())throw Error('請先完成 USERS 遷移');
+  const group=String(p.group||'').trim(),name=String(p.name||'').trim();
+  if(!group||!name||group.length>80||name.length>80)throw Error('組別及姓名必填，且不得超過 80 字');
+  if(typeof p.password!=='string'||p.password.length<8||p.password.length>128)throw Error('新密碼須為 8 至 128 字');
+  return v2WithLock(()=>{
+    // 鎖內重新確認操作人的即時權限及目標的現行角色，不信任前端提供的角色。
+    const actor=v3PasswordResetActor_(user,adminOnly);
+    const existing=v3GetUser(group,name);
+    if(!existing||!v3PasswordResetAllowed_(actor,existing))throw Error('無權重設此帳號，管理員或權限不明帳號僅限管理員處理');
+    const updated=existing.slice();
+    updated[2]=v2Digest(p.password,Utilities.getUuid());
+    updated[4]=updated[4]||new Date().toISOString();
+    v3SaveUser(updated);
+    logAction(name,group,'密碼重設','原登入憑證將失效',actor.name);
+    removeFromCache('teams_data');
+    return {success:true,message:'密碼已重設'};
+  });
+}
 function v3AdminUserMutation(p,user) {
   v2Require(user,['admin']);
   if(!v3UsersEnabled()) throw Error('請先完成 USERS 遷移');
   const action=String(p.action||'');
+  if(action==='adminResetUserPassword')return v3PasswordReset_(p,user,true);
   const group=String(p.group||'').trim(),name=String(p.name||'').trim();
   if(!group||!name||group.length>80||name.length>80) throw Error('組別及姓名必填，且不得超過 80 字');
-  const role=action==='adminResetUserPassword'?null:v2CanonicalRoles_(p.roles!=null?p.roles:(p.role==null?'學員':p.role));
+  const role=v2CanonicalRoles_(p.roles!=null?p.roles:(p.role==null?'學員':p.role));
   return v2WithLock(()=>{
     const existing=v3GetUser(group,name);
     const props=PropertiesService.getScriptProperties();
@@ -1275,15 +1323,6 @@ function v3AdminUserMutation(p,user) {
         lineUnbind_(oldGroup,oldName,user);
         props.deleteProperty(v3UserKey(oldGroup,oldName));
       }
-    } else if(action==='adminResetUserPassword') {
-      if(!existing) throw Error('找不到使用者');
-      const password=String(p.password||'');
-      if(password.length<8||password.length>128) throw Error('新密碼須為 8 至 128 字');
-      const updated=existing.slice();
-      updated[2]=v2Digest(password,Utilities.getUuid());
-      logAction(name,group,'密碼重設','原登入憑證將失效',user.name);
-      updated[4]=updated[4]||new Date().toISOString();
-      v3SaveUser(updated);
     } else throw Error('不支援的管理操作');
     removeFromCache('teams_data');
     return {success:true,message:'使用者資料已更新'};
@@ -1295,6 +1334,7 @@ function v2Get(e) {
     const publicActions=['getTeamsData'];
     const session=publicActions.includes(action)?null:v2Session(p.token);
     if(action==='adminListUsers') return JSONResponse(v3AdminUsersList(session));
+    if(action==='listPasswordResetUsers')return JSONResponse(v3PasswordResetList_(session));
     if(action==='adminPreviewABImport') return JSONResponse(v3AdminImportPreview(session));
     if(action==='validateSession') return JSONResponse({success:true,name:session.name,group:session.group,role:session.role,roles:session.roles});
     if(action==='getQuizReceipt') {
@@ -1542,6 +1582,7 @@ function v2Post(e) {
     if(action==='receiveQuiz') return JSONResponse(v2WithLock(()=>quizReceive_(p,user)));
     if(action==='retryQuizReceipt') return JSONResponse(v2WithLock(()=>quizReceive_(p,user)));
     if(action==='adminSyncABImport') {v2Require(user,['admin']);return JSONResponse(v3SyncImportAB());}
+    if(action==='resetUserPassword')return JSONResponse(v3PasswordReset_(p,user));
     if(['adminCreateUser','adminUpdateUser','adminResetUserPassword'].includes(action)) return JSONResponse(v3AdminUserMutation(p,user));
     const admin=['admin'],staff=['admin','teacher'],lead=['admin','teacher','leader'];
     const permissions={updateConfig:staff,updateAnnouncement:[...staff,'publisher'],updateHomeworkSettings:staff,createBonusSheet:admin,addBonusPoints:lead,uploadFile:['admin','teacher','leader','publisher','student'],saveTransferRecord:['admin','teacher','leader','publisher','student'],signIn:lead};
