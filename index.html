@@ -652,7 +652,10 @@
     </header>
     <div id="app-version-bar" class="max-w-2xl mx-auto flex items-center justify-between gap-2 px-4 pt-2 text-xs text-slate-500">
         <span id="app-version-status" aria-live="polite">準備檢查網頁版本</span>
-        <button type="button" onclick="appVersionManualUpdate()" class="shrink-0 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-emerald-700 font-bold">更新網頁</button>
+        <div class="flex shrink-0 gap-2">
+            <button type="button" id="nav-password-reset" onclick="v3OpenResetModal()" class="hidden px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 font-bold">重設密碼</button>
+            <button type="button" onclick="appVersionManualUpdate()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-emerald-700 font-bold">更新網頁</button>
+        </div>
     </div>
 
     <main class="container mx-auto max-w-2xl p-4">
@@ -1137,6 +1140,12 @@
                                 </label>
                                 <p id="v3-publish-hint" class="mt-1 text-xs text-slate-500" aria-live="polite">組員或組長可額外取得公告發布權限。</p>
                             </div>
+                            <div class="mt-3 pt-3 border-t border-slate-100">
+                                <label class="flex items-center gap-2 text-sm font-bold cursor-pointer">
+                                    <input type="checkbox" id="v3-edit-password-reset" value="重設密碼" onchange="v3ResetExtra=this.checked">額外重設密碼權限
+                                </label>
+                                <p id="v3-reset-hint" class="mt-1 text-xs text-slate-500" aria-live="polite">可重設所有非管理員的既有帳號密碼，不可修改使用者權限。</p>
+                            </div>
                             <p id="v3-role-hint" class="hidden mt-2 text-xs text-amber-700" aria-live="polite"></p>
                         </fieldset>
                         <label id="v3-new-password-label" class="text-sm font-bold">初始密碼（選填，空白則由使用者註冊）<input id="v3-edit-password" type="password" autocomplete="new-password" minlength="8" class="block w-full mt-1 p-3 border rounded-xl"></label>
@@ -1420,6 +1429,26 @@
             <div id="hw-detail-links" class="mt-4 flex flex-wrap gap-2"></div>
             <button onclick="closeHomeworkDetailModal()"
                 class="w-full py-4 mt-8 bg-slate-100 rounded-2xl font-black text-slate-500">關閉視窗</button>
+        </div>
+    </div>
+
+    <div id="v3-password-reset-modal" class="modal !z-[2500]" onclick="v3CloseResetModal()">
+        <div class="modal-content !max-w-md" onclick="event.stopPropagation()">
+            <h3 class="text-xl font-black mb-4 text-slate-800">重設密碼</h3>
+            <p id="v3-reset-scope" class="text-sm text-slate-500 mb-3"></p>
+            <div class="space-y-3">
+                <label class="block text-sm font-bold">搜尋組別或姓名<input id="v3-reset-search" type="search" oninput="v3RenderResetUsers()" placeholder="輸入組別或姓名" class="block w-full mt-1 p-3 border rounded-xl"></label>
+                <label class="block text-sm font-bold">選擇帳號<select id="v3-reset-account" onchange="v3SelectResetUser()" class="block w-full mt-1 p-3 border rounded-xl"><option value="">請選擇帳號</option></select></label>
+                <p id="v3-reset-target-hint" class="text-xs text-amber-700" aria-live="polite"></p>
+                <form id="v3-reset-form" onsubmit="event.preventDefault();v3SubmitResetPassword()" class="space-y-3">
+                    <label class="block text-sm font-bold">新密碼<input id="v3-reset-password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="8 至 128 個字元" class="block w-full mt-1 p-3 border rounded-xl"></label>
+                    <label class="block text-sm font-bold">再次輸入新密碼<input id="v3-reset-confirm-password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" class="block w-full mt-1 p-3 border rounded-xl"></label>
+                    <p class="text-xs text-slate-500">重設後原登入憑證將失效；不會變更原角色、LINE 綁定或正式成績。請避免在學員考試期間重設。</p>
+                    <p id="v3-reset-status" class="text-xs text-slate-500" role="status" aria-live="polite"></p>
+                    <button id="v3-reset-submit" type="submit" disabled class="w-full py-3 btn-primary rounded-xl font-bold disabled:opacity-40">確認重設密碼</button>
+                    <button id="v3-reset-cancel" type="button" onclick="v3CloseResetModal()" class="w-full py-3 border rounded-xl text-slate-600 font-bold disabled:opacity-40">取消</button>
+                </form>
+            </div>
         </div>
     </div>
 
@@ -1765,20 +1794,21 @@
 
         // Exact multi-role aliases mirror GS; frontend visibility is not authorization.
         function roleParse(value){
-            const aliases={ADMIN:'admin','管理員':'admin',TEACHER:'teacher','老師':'teacher','教師':'teacher',LEADER:'leader','組長':'leader',STUDENT:'student',MEMBER:'student','學員':'student','組員':'student',PUBLISHER:'publisher','發布員':'publisher','發佈員':'publisher'};
+            const aliases={ADMIN:'admin','管理員':'admin',TEACHER:'teacher','老師':'teacher','教師':'teacher',LEADER:'leader','組長':'leader',STUDENT:'student',MEMBER:'student','學員':'student','組員':'student',PUBLISHER:'publisher','發布員':'publisher','發佈員':'publisher',PASSWORD_RESET:'password_reset',RESET_PASSWORD:'password_reset','重設密碼':'password_reset','重設密碼權限':'password_reset'};
             const parts=(Array.isArray(value)?value:[value]).flatMap(v=>String(v==null?'':v).split(/[,，、/／|｜+＋;；&＆\r\n]+/)).map(v=>v.trim().toUpperCase()).filter(Boolean);
             const invalid=parts.filter(v=>!Object.prototype.hasOwnProperty.call(aliases,v));
-            const roles=['admin','teacher','leader','student','publisher'].filter(k=>parts.some(v=>aliases[v]===k));
+            const roles=['admin','teacher','leader','student','publisher','password_reset'].filter(k=>parts.some(v=>aliases[v]===k));
             return {roles,invalid};
         }
-        function rolesFor(value){const p=roleParse(value);return p.invalid.length||!p.roles.length?['student']:p.roles;}
+        function rolesFor(value){const p=roleParse(value);if(p.invalid.length||!p.roles.length)return ['student'];return p.roles.length===1&&p.roles[0]==='password_reset'?['student','password_reset']:p.roles;}
         function roleHas(...allowed){return !!currentUser&&rolesFor(currentUser.role).some(k=>allowed.includes(k));}
         function roleLeaderOnly(){return roleHas('leader')&&!roleHas('admin','teacher');}
         function roleLabel(value){
-            const names={admin:'管理員',teacher:'老師',leader:'組長',student:'組員',publisher:'發布員'};
+            const names={admin:'管理員',teacher:'老師',leader:'組長',student:'組員',publisher:'發布員',password_reset:'重設密碼'};
             return rolesFor(value).map(k=>names[k]).join('、');
         }
         function roleCanPublish(){return roleHas('admin','teacher','publisher');}
+        function roleCanResetPassword(){return roleHas('admin','password_reset');}
         function roleApplyUI(){
             const display=document.getElementById('display-role');
             if(display){
@@ -1792,6 +1822,7 @@
             set('add-announcement-btn',roleCanPublish());
             set('nav-img-transfer',roleCanPublish());
             set('admin-region-report-btn',roleHas('admin','teacher'));
+            set('nav-password-reset',roleCanResetPassword());
         }
         function switchView(viewName) {
             if(viewName==='admin'&&!roleHas('admin','teacher','leader'))return toast('沒有管理權限',true);
@@ -4373,19 +4404,20 @@
         }
         // V3.2 使用者管理：所有操作由 GAS 驗證管理員權限。
         let v3UsersList=[],v3EditingUser=null,v3ImportPlan=null,v3UsersLoaded=false;
-        let v3PublishExtra=false,v3RoleNeedsConfirmation=false;
+        let v3PublishExtra=false,v3ResetExtra=false,v3RoleNeedsConfirmation=false;
         const v3PrimaryRoleValues={admin:'ADMIN',teacher:'TEACHER',leader:'LEADER',student:'學員'};
         function v3RoleFormState(value){
             const parsed=roleParse(value||'學員');
-            if(parsed.invalid.length)return {primary:'',extra:false,needsConfirmation:true,warning:'原權限格式無法辨識，請重新選擇主要角色：'+String(value)};
+            if(parsed.invalid.length)return {primary:'',extra:false,resetExtra:false,needsConfirmation:true,warning:'原權限格式無法辨識，請重新選擇主要角色：'+String(value)};
             const primaryRoles=['admin','teacher','leader','student'].filter(k=>parsed.roles.includes(k));
             const primary=primaryRoles[0]||'student';
             const extra=['leader','student'].includes(primary)&&parsed.roles.includes('publisher');
-            return {primary:v3PrimaryRoleValues[primary],extra,needsConfirmation:primaryRoles.length>1,warning:primaryRoles.length>1?'舊帳號同時有多個主要角色，已預選原有最高權限；儲存前請確認要保留的主要角色。':''};
+            const resetExtra=primary!=='admin'&&parsed.roles.includes('password_reset');
+            return {primary:v3PrimaryRoleValues[primary],extra,resetExtra,needsConfirmation:primaryRoles.length>1,warning:primaryRoles.length>1?'舊帳號同時有多個主要角色，已預選原有最高權限；儲存前請確認要保留的主要角色。':''};
         }
-        function v3RoleFormValue(primary,extra){
+        function v3RoleFormValue(primary,extra,resetExtra=false){
             if(!Object.values(v3PrimaryRoleValues).includes(primary))return '';
-            return primary+((primary==='學員'||primary==='LEADER')&&extra?',發布員':'');
+            return primary+((primary==='學員'||primary==='LEADER')&&extra?',發布員':'')+(primary!=='ADMIN'&&resetExtra?',重設密碼':'');
         }
         function v3SyncRoleForm(){
             const primary=document.querySelector('#v3-edit-roles [data-v3-role]:checked')?.value||'';
@@ -4395,6 +4427,10 @@
             box.checked=automatic||!!(primary&&v3PublishExtra);
             const hint=document.getElementById('v3-publish-hint');
             hint.textContent=automatic?'此角色已具備公告發布權限，無須另外設定。':primary==='LEADER'?'可額外發布公告；組長仍只能管理自己的組別。':primary?'可額外發布公告，不會增加組別管理權限。':'請先選擇主要角色。';
+            const resetBox=document.getElementById('v3-edit-password-reset');
+            resetBox.disabled=primary==='ADMIN'||!primary;
+            resetBox.checked=primary==='ADMIN'||!!(primary&&v3ResetExtra);
+            document.getElementById('v3-reset-hint').textContent=primary==='ADMIN'?'管理員原本即可重設所有帳號密碼。':primary?'勾選後可重設所有非管理員的既有帳號密碼，請僅授權可信任人員。':'請先選擇主要角色。';
         }
         function v3IsAdmin() {return roleHas('admin');}
         function v3InitUsersPanel() {
@@ -4455,6 +4491,7 @@
             document.getElementById('v3-edit-name').value=user?.name||'';
             const roleState=v3RoleFormState(user?.role||'學員');
             v3PublishExtra=roleState.extra;
+            v3ResetExtra=roleState.resetExtra;
             v3RoleNeedsConfirmation=roleState.needsConfirmation;
             document.querySelectorAll('#v3-edit-roles [data-v3-role]').forEach(box=>box.checked=box.value===roleState.primary);
             const roleHint=document.getElementById('v3-role-hint');
@@ -4475,7 +4512,7 @@
             const group=document.getElementById('v3-edit-group').value.trim();
             const name=document.getElementById('v3-edit-name').value.trim();
             const primary=document.querySelector('#v3-edit-roles [data-v3-role]:checked')?.value||'';
-            const role=v3RoleFormValue(primary,document.getElementById('v3-edit-publisher').checked);
+            const role=v3RoleFormValue(primary,document.getElementById('v3-edit-publisher').checked,document.getElementById('v3-edit-password-reset').checked);
             if(!role)return toast('請選擇主要角色',true);
             const password=document.getElementById('v3-edit-password').value;
             if(!group||!name) return toast('請輸入組別及姓名',true);
@@ -4498,16 +4535,106 @@
                 await v3LoadUsers();
             } catch(err) {toast(err.message,true);}
         }
-        async function v3ResetPassword(user) {
-            const password=prompt('請為「'+user.group+' / '+user.name+'」設定新密碼（至少 8 字元）：');
-            if(password===null) return;
-            if(password.length<8||password.length>128) return toast('密碼需為 8 至 128 字元',true);
-            if(!confirm('確定重設「'+user.name+'」的密碼？')) return;
-            try {
-                await v3AdminPost({action:'adminResetUserPassword',group:user.group,name:user.name,role:user.role,password});
-                toast('密碼已重設');
-                await v3LoadUsers();
-            } catch(err) {toast(err.message,true);}
+        // 獨立的重設密碼入口，不向委派者開放使用者管理或其他管理權限。
+        let v3ResetUsers=[],v3ResetTarget=null,v3ResetBusy=false,v3ResetLoadSerial=0;
+        function v3ResetPassword(user){v3OpenResetModal(user);}
+        function v3ResetKey(user){return JSON.stringify([String(user?.group||''),String(user?.name||'')]);}
+        function v3ResetStatus(message,isError=false){
+            const el=document.getElementById('v3-reset-status');
+            el.textContent=message;
+            el.classList.toggle('text-rose-600',isError);
+            el.classList.toggle('text-slate-500',!isError);
+        }
+        function v3ClearResetPasswords(){
+            document.getElementById('v3-reset-password').value='';
+            document.getElementById('v3-reset-confirm-password').value='';
+        }
+        function v3SetResetBusy(busy){
+            v3ResetBusy=busy;
+            ['v3-reset-account','v3-reset-search','v3-reset-password','v3-reset-confirm-password','v3-reset-cancel'].forEach(id=>document.getElementById(id).disabled=busy);
+            const submit=document.getElementById('v3-reset-submit');
+            submit.disabled=busy||!v3ResetTarget;
+            submit.textContent=busy?'正在重設…':'確認重設密碼';
+        }
+        function v3CloseResetModal(force=false){
+            if(v3ResetBusy&&!force)return;
+            ++v3ResetLoadSerial;
+            document.getElementById('v3-password-reset-modal').style.display='none';
+            v3ClearResetPasswords();
+            v3ResetUsers=[];v3ResetTarget=null;
+            document.getElementById('v3-reset-account').replaceChildren(new Option('請選擇帳號',''));
+            document.getElementById('v3-reset-search').value='';
+            document.getElementById('v3-reset-target-hint').textContent='';
+            v3ResetStatus('');
+            v3SetResetBusy(false);
+        }
+        function v3RenderResetUsers(preselect=null){
+            const query=String(document.getElementById('v3-reset-search').value||'').trim().toLocaleLowerCase();
+            const select=document.getElementById('v3-reset-account');
+            const selected=preselect?v3ResetKey(preselect):select.value;
+            select.replaceChildren(new Option('請選擇帳號',''));
+            const visible=v3ResetUsers.filter(user=>[user.group,user.name,roleLabel(user.role)].some(v=>String(v||'').toLocaleLowerCase().includes(query)));
+            visible.forEach(user=>select.add(new Option(user.group+'｜'+user.name+'（'+roleLabel(user.role)+'）',v3ResetKey(user))));
+            if([...select.options].some(o=>o.value===selected))select.value=selected;
+            v3SelectResetUser();
+            v3ResetStatus('符合搜尋：'+visible.length+' 筆');
+        }
+        function v3SelectResetUser(){
+            const key=document.getElementById('v3-reset-account').value;
+            const oldKey=v3ResetTarget?v3ResetKey(v3ResetTarget):'';
+            v3ResetTarget=v3ResetUsers.find(user=>v3ResetKey(user)===key)||null;
+            if(key!==oldKey)v3ClearResetPasswords();
+            document.getElementById('v3-reset-submit').disabled=v3ResetBusy||!v3ResetTarget;
+            const hint=document.getElementById('v3-reset-target-hint');
+            hint.textContent=!v3ResetTarget?'':!v3ResetTarget.registered?'此名單尚未註冊，設定密碼後將啟用既有帳號。':v3ResetKey(v3ResetTarget)===v3ResetKey(currentUser)?'這是您目前的帳號，重設成功後需以新密碼登入。':'已選擇：'+v3ResetTarget.group+'｜'+v3ResetTarget.name;
+        }
+        async function v3OpenResetModal(preselect=null){
+            if(!roleCanResetPassword())return toast('沒有重設密碼權限',true);
+            if(appVersionExamBusy())return toast('請完成目前考卷後再重設密碼',true);
+            if(v3ResetBusy)return;
+            v3CloseResetModal(true);
+            const serial=++v3ResetLoadSerial;
+            document.getElementById('v3-reset-scope').textContent=v3IsAdmin()?'可重設所有既有帳號。':'可重設所有組別的非管理員帳號，不能重設管理員。';
+            document.getElementById('v3-password-reset-modal').style.display='flex';
+            document.getElementById('v3-reset-account').disabled=true;
+            v3ResetStatus('正在讀取可重設的帳號…');
+            try{
+                // 管理員繼續使用既有名單 API，舊部署仍能正常重設密碼。
+                const response=await fetch(APPS_SCRIPT_URL+'?action='+(v3IsAdmin()?'adminListUsers':'listPasswordResetUsers'));
+                const result=await response.json();
+                if(serial!==v3ResetLoadSerial)return;
+                if(!response.ok||!result.success||!Array.isArray(result.data))throw Error(result.error||'無法取得名單，請確認新版 GS 已部署');
+                v3ResetUsers=result.data;
+                document.getElementById('v3-reset-account').disabled=false;
+                v3RenderResetUsers(preselect);
+            }catch(err){
+                if(serial===v3ResetLoadSerial)v3ResetStatus('載入失敗：'+err.message,true);
+            }
+        }
+        async function v3SubmitResetPassword(){
+            if(v3ResetBusy||!v3ResetTarget||!roleCanResetPassword())return;
+            if(appVersionExamBusy())return toast('請完成目前考卷後再操作',true);
+            const target={...v3ResetTarget};
+            const password=document.getElementById('v3-reset-password').value;
+            const confirmation=document.getElementById('v3-reset-confirm-password').value;
+            if(password.length<8||password.length>128)return v3ResetStatus('新密碼須為 8 至 128 字元。',true);
+            if(password!==confirmation)return v3ResetStatus('兩次輸入的密碼不一致。',true);
+            if(!confirm('確定重設「'+target.group+' / '+target.name+'」的密碼？該帳號原登入憑證將失效。'))return;
+            const self=v3ResetKey(target)===v3ResetKey(currentUser);
+            v3SetResetBusy(true);
+            v3ResetStatus('正在重設密碼…');
+            try{
+                const response=await fetch(APPS_SCRIPT_URL,{method:'POST',body:JSON.stringify({action:v3IsAdmin()?'adminResetUserPassword':'resetUserPassword',group:target.group,name:target.name,password})});
+                const result=await response.json();
+                if(!response.ok||!result.success)throw Error(result.error||'重設密碼未成功');
+                v3CloseResetModal(true);
+                if(self){localStorage.removeItem('sh_user_secure');location.reload();return;}
+                toast('密碼已成功重設');
+                if(v3IsAdmin()&&v3UsersLoaded)v3LoadUsers();
+            }catch(err){
+                v3ResetStatus('重設失敗：'+err.message,true);
+                v3SetResetBusy(false);
+            }
         }
 
         // 網頁版本檢查：只重新抓取本期 index.html，不清除 localStorage、sessionStorage 或任何考卷。
