@@ -967,16 +967,30 @@ function getRegionReport() {
 // ================================================================
 const V2_TZ = 'Asia/Taipei';
 const V2_SESSION_SECONDS = 3 * 60 * 60;
-const V2_ADMIN = ['ADMIN','管理員'];
-const V2_TEACHER = ['TEACHER','老師','教師'];
-const V2_LEADER = ['LEADER','組長'];
+// Multiple roles use one canonical comma-separated cell; exact aliases only.
+// Primary role keeps the old scope checks compatible; permission checks use the full set.
+const V2_ROLE_ORDER=['admin','teacher','leader','student','publisher'];
+const V2_ROLE_NAMES={admin:'ADMIN',teacher:'TEACHER',leader:'LEADER',student:'學員',publisher:'發布員'};
+function v2RoleParse_(value) {
+  const aliases={ADMIN:'admin','管理員':'admin',TEACHER:'teacher','老師':'teacher','教師':'teacher',LEADER:'leader','組長':'leader',STUDENT:'student',MEMBER:'student','學員':'student','組員':'student',PUBLISHER:'publisher','發布員':'publisher','發佈員':'publisher'};
+  const parts=(Array.isArray(value)?value:[value]).flatMap(v=>String(v==null?'':v).split(/[,，、/／|｜+＋;；&＆\r\n]+/)).map(v=>v.trim().toUpperCase()).filter(Boolean);
+  const invalid=parts.filter(v=>!Object.prototype.hasOwnProperty.call(aliases,v));
+  const roles=V2_ROLE_ORDER.filter(k=>parts.some(v=>aliases[v]===k));
+  return {roles,invalid};
+}
+function v2Roles(role) {
+  const parsed=v2RoleParse_(role);
+  // Fail closed for an invalid legacy field: never grant a partial privileged role.
+  return parsed.invalid.length||!parsed.roles.length?['student']:parsed.roles;
+}
 function v2Role(role) {
-  const s = String(role || '').trim().toUpperCase();
-  if (V2_ADMIN.some(x => s === x.toUpperCase())) return 'admin';
-  if (V2_TEACHER.some(x => s === x.toUpperCase())) return 'teacher';
-  if (V2_LEADER.some(x => s === x.toUpperCase())) return 'leader';
-  if (s === '發布員') return 'publisher';
-  return 'student';
+  const levels=v2Roles(role);
+  return ['admin','teacher','leader','publisher','student'].find(k=>levels.includes(k))||'student';
+}
+function v2CanonicalRoles_(role) {
+  const parsed=v2RoleParse_(role);
+  if(parsed.invalid.length||!parsed.roles.length)throw Error('請至少選擇一個有效的使用者權限');
+  return parsed.roles.map(k=>V2_ROLE_NAMES[k]).join(',');
 }
 function v2B64(bytes) { return Utilities.base64EncodeWebSafe(bytes).replace(/=+$/,''); }
 function v2Bytes(s) { return Utilities.newBlob(String(s)).getBytes(); }
@@ -1047,9 +1061,10 @@ function v2Session(token) {
     if(!binding || binding.id!==payload.line.id || binding.group!==String(found.data[0]) || binding.name!==String(found.data[1])) throw Error('LINE 綁定已解除，請重新登入');
   }
   if(v2Role(found.data[3])==='admin' && payload.iat+7200<=Math.floor(Date.now()/1000)) throw Error('管理員登入已逾時，請重新登入');
-  return {group:String(found.data[0]),name:String(found.data[1]),role:String(found.data[3]||'學員'),level:v2Role(found.data[3]),sid:payload.sid,exp:payload.exp};
+  return {group:String(found.data[0]),name:String(found.data[1]),role:String(found.data[3]||'學員'),roles:v2Roles(found.data[3]),level:v2Role(found.data[3]),sid:payload.sid,exp:payload.exp};
 }
-function v2Require(user,roles) { if(!roles.includes(user.level)) throw Error('權限不足，無法執行此操作'); }
+function v2HasAny_(user,roles) { return !!user && (user.role!=null?v2Roles(user.role):[user.level]).some(k=>roles.includes(k)); }
+function v2Require(user,roles) { if(!v2HasAny_(user,roles)) throw Error('權限不足，無法執行此操作'); }
 function v2Register(data) {
   const code=PropertiesService.getScriptProperties().getProperty('V2_REGISTRATION_CODE');
   if(!code) return {success:false,error:'首次註冊尚未啟用，請管理員先設定 V2_REGISTRATION_CODE'};
@@ -1105,7 +1120,7 @@ function v5LoginLocked_(data) {
   props.deleteProperty(key);
   const user={name:String(u.data[1]),group:String(u.data[0]),role:String(u.data[3]||'學員')};
   logAction(user.name,user.group,'登入','V2 登入成功',user.name);
-  return {success:true,...user,token:v2Issue(user,stored)};
+  return {success:true,...user,roles:v2Roles(user.role),token:v2Issue(user,stored)};
 }
 function v2WithLock(fn) {
   const lock=LockService.getScriptLock(); lock.waitLock(20000);
@@ -1153,7 +1168,7 @@ function v2SignIn(p,user) {
 // V3.2 使用者管理：僅管理員可透過已驗證的工作階段操作。
 // 只回傳公開管理欄位，永不回傳密碼或雜湊。
 function v3UserPublic(r) {
-  return {group:String(r[0]||''),name:String(r[1]||''),role:String(r[3]||'學員'),registeredAt:String(r[4]||''),registered:!!String(r[2]||'')};
+  return {group:String(r[0]||''),name:String(r[1]||''),role:String(r[3]||'學員'),roles:v2Roles(r[3]),registeredAt:String(r[4]||''),registered:!!String(r[2]||'')};
 }
 function v3AdminUsersList(user) {
   v2Require(user,['admin']);
@@ -1235,8 +1250,7 @@ function v3AdminUserMutation(p,user) {
   const action=String(p.action||'');
   const group=String(p.group||'').trim(),name=String(p.name||'').trim();
   if(!group||!name||group.length>80||name.length>80) throw Error('組別及姓名必填，且不得超過 80 字');
-  const role=String(p.role||'學員').trim();
-  if(!['ADMIN','TEACHER','LEADER','發布員','學員','管理員','老師','教師','組長'].includes(role)) throw Error('不支援的使用者權限');
+  const role=action==='adminResetUserPassword'?null:v2CanonicalRoles_(p.roles!=null?p.roles:(p.role==null?'學員':p.role));
   return v2WithLock(()=>{
     const existing=v3GetUser(group,name);
     const props=PropertiesService.getScriptProperties();
@@ -1247,6 +1261,7 @@ function v3AdminUserMutation(p,user) {
       const stored=password?v2Digest(password,Utilities.getUuid()):'';
       const record=[group,name,stored,role,password?new Date().toISOString():''];
       v3SaveUser(record);
+      logAction(name,group,'新增帳號','權限：'+role,user.name);
     } else if(action==='adminUpdateUser') {
       const oldGroup=String(p.oldGroup||'').trim(),oldName=String(p.oldName||'').trim();
       const old=v3GetUser(oldGroup,oldName);
@@ -1255,6 +1270,7 @@ function v3AdminUserMutation(p,user) {
       if((oldGroup!==group||oldName!==name)&&existing) throw Error('新組別與姓名已有帳號');
       const updated=old.slice();updated[0]=group;updated[1]=name;updated[3]=role;
       v3SaveUser(updated);
+      if(String(old[3]||'學員')!==role)logAction(name,group,'調整使用者權限',String(old[3]||'學員')+' → '+role,user.name);
       if(oldGroup!==group||oldName!==name) {
         lineUnbind_(oldGroup,oldName,user);
         props.deleteProperty(v3UserKey(oldGroup,oldName));
@@ -1280,7 +1296,7 @@ function v2Get(e) {
     const session=publicActions.includes(action)?null:v2Session(p.token);
     if(action==='adminListUsers') return JSONResponse(v3AdminUsersList(session));
     if(action==='adminPreviewABImport') return JSONResponse(v3AdminImportPreview(session));
-    if(action==='validateSession') return JSONResponse({success:true,name:session.name,group:session.group,role:session.role});
+    if(action==='validateSession') return JSONResponse({success:true,name:session.name,group:session.group,role:session.role,roles:session.roles});
     if(action==='getQuizReceipt') {
       const rec=quizReceiptById_(String(p.submissionId||''));
       if(!rec)return JSONResponse({success:true,received:false});
@@ -1301,6 +1317,11 @@ function v2Get(e) {
         return JSONResponse({...view,liveSupported:true,roundId,data:String(p.revision||'')===view.revision?undefined:view.data});
       }
       return JSONResponse({success:true,data:v2QuizQuestions(String(p.quizType||''))});
+    }
+    if(action==='getAnnouncements' && !v2HasAny_(session,['admin','teacher','publisher'])) {
+      const result=getAnnouncements();
+      if(result.success)result.data=(result.data||[]).filter(a=>String(a.visible||'Y').toUpperCase()!=='N');
+      return JSONResponse(result);
     }
     if(action==='getAttendanceReport') {v2Require(session,['admin','teacher','leader']); p.role=session.role;p.group=session.group;}
     if(action==='getHomeworkReport') {
@@ -1590,7 +1611,7 @@ function lineLoginResult_(b){
   const u=v2Find(b.group,b.name);
   if(!u||!u.data[2])throw Error('原帳號不存在或尚未註冊');
   const user={group:String(u.data[0]),name:String(u.data[1]),role:String(u.data[3]||'學員')};
-  return {success:true,...user,token:v2Issue(user,u.data[2],{key:b.key,id:b.id})};
+  return {success:true,...user,roles:v2Roles(user.role),token:v2Issue(user,u.data[2],{key:b.key,id:b.id})};
 }
 function lineCallback_(p){
   const cfg=lineConfig_(),flow=lineTake_('LINE_STATE_',p.state);
