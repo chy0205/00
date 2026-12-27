@@ -109,6 +109,7 @@
             margin-left: 6px;
             font-weight: 800;
             text-transform: uppercase;
+            display:inline-block;max-width:155px;white-space:normal;line-height:1.35;
         }
 
         .role-admin {
@@ -1117,7 +1118,17 @@
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                         <label class="text-sm font-bold">組別<input id="v3-edit-group" maxlength="80" class="block w-full mt-1 p-3 border rounded-xl"></label>
                         <label class="text-sm font-bold">姓名<input id="v3-edit-name" maxlength="80" class="block w-full mt-1 p-3 border rounded-xl"></label>
-                        <label class="text-sm font-bold">身分權限<select id="v3-edit-role" class="block w-full mt-1 p-3 border rounded-xl"><option value="學員">學員</option><option value="LEADER">組長</option><option value="TEACHER">老師</option><option value="發布員">發布員</option><option value="ADMIN">管理員</option></select></label>
+                        <fieldset class="md:col-span-2 border border-slate-200 rounded-xl p-3 bg-white">
+                            <legend class="px-1 text-sm font-bold">身分權限（可複選）</legend>
+                            <div id="v3-edit-roles" class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-sm">
+                                <label class="flex items-center gap-2 p-2 border rounded-lg cursor-pointer"><input type="checkbox" value="學員" data-v3-role>組員／學員</label>
+                                <label class="flex items-center gap-2 p-2 border rounded-lg cursor-pointer"><input type="checkbox" value="LEADER" data-v3-role>組長</label>
+                                <label class="flex items-center gap-2 p-2 border rounded-lg cursor-pointer"><input type="checkbox" value="發布員" data-v3-role>發布員</label>
+                                <label class="flex items-center gap-2 p-2 border rounded-lg cursor-pointer"><input type="checkbox" value="TEACHER" data-v3-role>老師</label>
+                                <label class="flex items-center gap-2 p-2 border rounded-lg cursor-pointer"><input type="checkbox" value="ADMIN" data-v3-role>管理員</label>
+                            </div>
+                            <p id="v3-role-hint" class="mt-2 text-xs text-slate-500">權限可合併，例如組長兼發布員；組長的管理範圍仍限自己組別。</p>
+                        </fieldset>
                         <label id="v3-new-password-label" class="text-sm font-bold">初始密碼（選填，空白則由使用者註冊）<input id="v3-edit-password" type="password" autocomplete="new-password" minlength="8" class="block w-full mt-1 p-3 border rounded-xl"></label>
                     </div>
                     <p class="text-xs text-slate-500 mt-2">修改姓名或組別後，舊的登入識別將失效；既有歷史紀錄不會自動改名。</p>
@@ -1727,7 +1738,40 @@
             }
         }
 
+        // Exact multi-role aliases mirror GS; frontend visibility is not authorization.
+        function roleParse(value){
+            const aliases={ADMIN:'admin','管理員':'admin',TEACHER:'teacher','老師':'teacher','教師':'teacher',LEADER:'leader','組長':'leader',STUDENT:'student',MEMBER:'student','學員':'student','組員':'student',PUBLISHER:'publisher','發布員':'publisher','發佈員':'publisher'};
+            const parts=(Array.isArray(value)?value:[value]).flatMap(v=>String(v==null?'':v).split(/[,，、/／|｜+＋;；&＆\r\n]+/)).map(v=>v.trim().toUpperCase()).filter(Boolean);
+            const invalid=parts.filter(v=>!Object.prototype.hasOwnProperty.call(aliases,v));
+            const roles=['admin','teacher','leader','student','publisher'].filter(k=>parts.some(v=>aliases[v]===k));
+            return {roles,invalid};
+        }
+        function rolesFor(value){const p=roleParse(value);return p.invalid.length||!p.roles.length?['student']:p.roles;}
+        function roleHas(...allowed){return !!currentUser&&rolesFor(currentUser.role).some(k=>allowed.includes(k));}
+        function roleLeaderOnly(){return roleHas('leader')&&!roleHas('admin','teacher');}
+        function roleLabel(value){
+            const names={admin:'管理員',teacher:'老師',leader:'組長',student:'組員',publisher:'發布員'};
+            return rolesFor(value).map(k=>names[k]).join('、');
+        }
+        function roleCanPublish(){return roleHas('admin','teacher','publisher');}
+        function roleApplyUI(){
+            const display=document.getElementById('display-role');
+            if(display){
+                display.textContent=roleLabel(currentUser?.role);
+                display.classList.remove('role-admin','role-teacher','role-leader');
+                for(const r of ['admin','teacher','leader'])if(roleHas(r)){display.classList.add('role-'+r);break;}
+            }
+            const set=(id,allow)=>document.getElementById(id)?.classList.toggle('hidden',!allow);
+            set('nav-admin',roleHas('admin','teacher','leader'));
+            set('nav-questions',roleHas('admin','teacher'));
+            set('add-announcement-btn',roleCanPublish());
+            set('nav-img-transfer',roleCanPublish());
+            set('admin-region-report-btn',roleHas('admin','teacher'));
+        }
         function switchView(viewName) {
+            if(viewName==='admin'&&!roleHas('admin','teacher','leader'))return toast('沒有管理權限',true);
+            if(viewName==='questions'&&!roleHas('admin','teacher'))return toast('沒有題庫管理權限',true);
+            if(viewName==='img-transfer'&&!roleCanPublish())return toast('沒有圖傳權限',true);
             if(quizSubmitting && viewName!=='quiz' && quizLocked){toast('考卷提交中，請稍候',true);return;}
             document.querySelectorAll('section').forEach(v => v.classList.add('hidden-view'));
             const target = document.getElementById(`view-${viewName}`);
@@ -1949,8 +1993,7 @@
         function renderAnnouncements() {
             const list = document.getElementById('announcement-list');
             if (!list) return;
-            const r = (currentUser?.role || '').toUpperCase();
-            const isStaff = ['ADMIN', '管理員', 'TEACHER', '老師', '發布員'].some(x => r.includes(x.toUpperCase()));
+            const isStaff = roleCanPublish();
             const filtered = cachedAnnouncements.filter(a => isStaff || a.visible !== 'N');
 
             list.innerHTML = filtered.length ? filtered.map((ann) => {
@@ -2083,13 +2126,12 @@
 
         async function loadAdminDashboard(force = false) {
             if (!currentUser) return false;
-            const r = (currentUser.role || '').toUpperCase();
             const isAdminOrTeacher = quizCanManage();
             document.getElementById('quiz-config-container')?.classList.toggle('hidden',!isAdminOrTeacher);
             document.getElementById('quiz-drive-settings')?.classList.toggle('hidden',!v3IsAdmin());
             document.getElementById('quiz-regrade-panel')?.classList.toggle('hidden',!v3IsAdmin());
             document.getElementById('quiz-save-btn').textContent=v3IsAdmin()?'儲存系統設定':'儲存測驗時段';
-            const isLeader = ['LEADER', '組長'].some(x => r.includes(x.toUpperCase()));
+            const isLeader = roleLeaderOnly();
 
             try {
                 if (force || Object.keys(teamsData).length === 0) {
@@ -2119,6 +2161,8 @@
                 const homeworkReportSelect = document.getElementById('admin-homework-topic');
                 const createBonusSheetBtn = document.getElementById('admin-create-bonus-sheet');
 
+                filterContainer?.classList.toggle('hidden',!isAdminOrTeacher);
+                createBonusSheetBtn?.classList.toggle('hidden',!v3IsAdmin());
                 if (isAdminOrTeacher) {
                     filterContainer.classList.remove('hidden');
                     const currentSelected = filterSelect.value;
@@ -2129,9 +2173,6 @@
                         if (currentSelected && [...filterSelect.options].some(o => o.value === currentSelected)) {
                             filterSelect.value = currentSelected;
                         }
-                    }
-                    if (r.includes('ADMIN') || r.includes('管理員')) {
-                        createBonusSheetBtn?.classList.remove('hidden');
                     }
                     document.getElementById('quiz-config-container').classList.remove('hidden');
                     loadQuizConfigs();
@@ -2165,8 +2206,7 @@
 
         function applyFilters() {
             const list = document.getElementById('attendance-report-list');
-            const r = (currentUser.role || '').toUpperCase();
-            const isLeader = ['LEADER', '組長'].some(x => r.includes(x.toUpperCase()));
+            const isLeader = roleLeaderOnly();
             const gVal = isLeader ? currentUser.group : (document.getElementById('admin-group-filter')?.value || '');
 
             // 當切換組別篩選時，若已選取作業主題，也同步刷新作業報告呈現之組別
@@ -2290,7 +2330,7 @@
         }
 
         let bonusChartInstance = null, bonusGroups=[], bonusSelected=[], bonusRequest=0;
-        function bonusCanView(){return quizCanManage()||['LEADER','組長'].includes(String(currentUser?.role||'').trim().toUpperCase());}
+        function bonusCanView(){return roleHas('admin','teacher','leader');}
         function bonusColor(g){
             const fixed=new Map(Object.entries({'第一組':'#86efac','第二組':'#f472b6','第三組':'#fbbf24','第四組':'#60a5fa','第五組':'#f87171','第六組':'#67e8f9','第七組':'#a78bfa','馬來西亞':'#fb923c'}));
             if(fixed.has(g))return fixed.get(g);
@@ -2498,8 +2538,7 @@
                 return;
             }
 
-            const r = (currentUser.role || '').toUpperCase();
-            const isLeader = ['LEADER', '組長'].some(x => r.includes(x.toUpperCase()));
+            const isLeader = roleLeaderOnly();
             const gVal = isLeader ? currentUser.group : (document.getElementById('admin-group-filter')?.value || 'ALL');
 
             let html = '';
@@ -3079,7 +3118,7 @@
             } catch (e) { toast('讀取測驗設定失敗：'+(e.message||e),true); }
         }
 
-        function quizCanManage() {return ['ADMIN','管理員','TEACHER','老師','教師'].includes(String(currentUser?.role||'').trim().toUpperCase());}
+        function quizCanManage() {return roleHas('admin','teacher');}
         let quizConfigBusy=false;
         function quizTaipeiMinute(date) {
             return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(date);
@@ -3319,6 +3358,7 @@
         }
 
         function openAnnouncementModal(id) {
+            if(!roleCanPublish())return toast('沒有公告發布權限',true);
             const d = id ? cachedAnnouncements.find(a => a.id == id) : null;
             document.getElementById('announcement-modal').style.display = 'flex';
             document.getElementById('ann-id').value = d ? d.id : "";
@@ -3332,12 +3372,14 @@
         function closeAnnouncementModal() { document.getElementById('announcement-modal').style.display = 'none'; }
 
         async function submitAnnouncement() {
+            if(!roleCanPublish())return toast('沒有公告發布權限',true);
             const resData = []; document.querySelectorAll('.resource-row').forEach(row => { const l = row.querySelector('.res-label').value.trim(), u = row.querySelector('.res-url').value.trim(); if (l && u) resData.push({ label: l, url: u }); });
             const btn = document.getElementById('ann-submit-btn'); btn.disabled = true;
             try {
                 const res = await fetch(APPS_SCRIPT_URL, { method: 'POST', body: JSON.stringify({ action: 'updateAnnouncement', id: document.getElementById('ann-id').value, title: document.getElementById('ann-title').value, content: document.getElementById('ann-content').value, link: JSON.stringify(resData), visible: document.getElementById('ann-visible').value }) });
-                if ((await res.json()).success) { toast('完成'); closeAnnouncementModal(); loadAnnouncements(); }
-            } catch (e) { } finally { btn.disabled = false; }
+                const result=await res.json();if(!result.success)throw Error(result.error||'發布失敗');
+                toast('完成'); closeAnnouncementModal(); loadAnnouncements();
+            } catch (e) { toast(quizEscape(e.message||String(e)),true); } finally { btn.disabled = false; }
         }
 
         function addResourceRow(l = '', u = '') {
@@ -3986,25 +4028,14 @@
                     if (!currentUser.token) throw new Error('舊版登入資訊已失效');
                     const vr = await (await fetch(`${APPS_SCRIPT_URL}?action=validateSession`)).json();
                     if (!vr.success) throw new Error(vr.error || '登入失效');
-                    currentUser = {...currentUser, name:vr.name, group:vr.group, role:vr.role};
+                    currentUser = {...currentUser, name:vr.name, group:vr.group, role:vr.role, roles:vr.roles||rolesFor(vr.role)};
+                    try{localStorage.setItem('sh_user_secure',JSON.stringify(currentUser));}catch(_){}
                     document.getElementById('main-nav').classList.remove('hidden');
                     const ud = document.getElementById('user-display'); 
                     ud.classList.remove('hidden'); 
                     ud.classList.add('flex');
                     document.getElementById('display-name').innerText = currentUser.name;
-                    document.getElementById('display-role').innerText = currentUser.role || '學員';
-                    const r = (currentUser.role || '').toUpperCase();
-                    document.getElementById('nav-admin').classList.toggle('hidden',!['ADMIN','管理員','TEACHER','老師','教師','LEADER','組長'].includes(r.trim()));
-                    if (['ADMIN', 'TEACHER'].some(x => r.includes(x.toUpperCase()))) { 
-                        document.getElementById('nav-questions').classList.remove('hidden'); 
-                        document.getElementById('add-announcement-btn')?.classList.remove('hidden'); 
-                        document.getElementById('nav-img-transfer').classList.remove('hidden'); 
-                        document.getElementById('admin-region-report-btn')?.classList.remove('hidden');
-                    }
-                    else if (r.includes('發布員')) { 
-                        document.getElementById('add-announcement-btn')?.classList.remove('hidden'); 
-                        document.getElementById('nav-img-transfer').classList.remove('hidden'); 
-                    }
+                    roleApplyUI();
                     switchView('bulletin');
                 } catch (e) { 
                     localStorage.removeItem('sh_user_secure'); currentUser = null;
@@ -4159,7 +4190,7 @@
         }
         // V3.2 使用者管理：所有操作由 GAS 驗證管理員權限。
         let v3UsersList=[],v3EditingUser=null,v3ImportPlan=null,v3UsersLoaded=false;
-        function v3IsAdmin() {return ['ADMIN','管理員'].includes(String(currentUser?.role||'').trim().toUpperCase());}
+        function v3IsAdmin() {return roleHas('admin');}
         function v3InitUsersPanel() {
             const panel=document.getElementById('v3-users-panel');
             if(!panel) return;
@@ -4194,12 +4225,12 @@
         }
         function v3RenderUsers() {
             const query=document.getElementById('v3-user-search').value.trim().toLocaleLowerCase();
-            const users=v3UsersList.filter(u=>[u.group,u.name,u.role].some(v=>String(v||'').toLocaleLowerCase().includes(query)));
+            const users=v3UsersList.filter(u=>[u.group,u.name,u.role,roleLabel(u.role)].some(v=>String(v||'').toLocaleLowerCase().includes(query)));
             document.getElementById('v3-user-status').textContent='共 '+v3UsersList.length+' 筆，符合搜尋 '+users.length+' 筆';
             const tbody=document.getElementById('v3-user-rows');tbody.replaceChildren();
             users.forEach(u=>{
                 const tr=document.createElement('tr');tr.className='border-b border-slate-100';
-                [u.group,u.name,u.role,u.registered?'已註冊':'尚未註冊'].forEach(v=>{
+                [u.group,u.name,roleParse(u.role).invalid.length?u.role+'（待核對）':roleLabel(u.role),u.registered?'已註冊':'尚未註冊'].forEach(v=>{
                     const td=document.createElement('td');td.className='p-3 whitespace-nowrap';td.textContent=v;tr.appendChild(td);
                 });
                 const td=document.createElement('td');td.className='p-3 whitespace-nowrap';
@@ -4216,8 +4247,10 @@
             document.getElementById('v3-user-form-title').textContent=user?'編輯使用者':'新增帳號';
             document.getElementById('v3-edit-group').value=user?.group||'';
             document.getElementById('v3-edit-name').value=user?.name||'';
-            const roleMap={'管理員':'ADMIN','老師':'TEACHER','教師':'TEACHER','組長':'LEADER'};
-            document.getElementById('v3-edit-role').value=roleMap[user?.role]||user?.role||'學員';
+            const parsed=roleParse(user?.role||'學員');
+            const selected=parsed.invalid.length?[]:parsed.roles;
+            document.querySelectorAll('#v3-edit-roles [data-v3-role]').forEach(box=>box.checked=selected.includes(rolesFor(box.value)[0]));
+            document.getElementById('v3-role-hint').textContent=parsed.invalid.length?'原權限格式無法辨識，請重新確認並勾選身分後儲存：'+String(user?.role||''):'權限可合併，例如組長兼發布員；組長的管理範圍仍限自己組別。';
             document.getElementById('v3-edit-password').value='';
             document.getElementById('v3-new-password-label').classList.toggle('hidden',!!user);
             document.getElementById('v3-user-editor').scrollIntoView({behavior:'smooth',block:'center'});
@@ -4231,7 +4264,9 @@
         async function v3SaveUserForm() {
             const group=document.getElementById('v3-edit-group').value.trim();
             const name=document.getElementById('v3-edit-name').value.trim();
-            const role=document.getElementById('v3-edit-role').value;
+            const values=Array.from(document.querySelectorAll('#v3-edit-roles [data-v3-role]:checked')).map(box=>box.value);
+            if(!values.length)return toast('請至少勾選一項身分權限',true);
+            const role=values.join(',');
             const password=document.getElementById('v3-edit-password').value;
             if(!group||!name) return toast('請輸入組別及姓名',true);
             if(!v3EditingUser&&password&&password.length<8) return toast('初始密碼至少 8 個字元',true);
@@ -4241,6 +4276,12 @@
             if(v3EditingUser&&(group!==v3EditingUser.group||name!==v3EditingUser.name)&&!confirm('修改組別或姓名將影響登入識別，歷史紀錄不會自動改名。確定繼續？')) return;
             try {
                 await v3AdminPost(payload);
+                if(v3EditingUser&&v3EditingUser.group===currentUser?.group&&v3EditingUser.name===currentUser?.name){
+                    try{
+                        const vr=await (await fetch(`${APPS_SCRIPT_URL}?action=validateSession`)).json();
+                        if(vr.success){currentUser={...currentUser,role:vr.role,roles:vr.roles||rolesFor(vr.role)};try{localStorage.setItem('sh_user_secure',JSON.stringify(currentUser));}catch(_){}roleApplyUI();}
+                    }catch(_){console.warn('權限已儲存，重新整理後即可更新畫面');}
+                }
                 document.getElementById('v3-user-editor').classList.add('hidden');
                 toast('使用者資料已儲存');
                 await v3LoadUsers();
