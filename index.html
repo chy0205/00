@@ -1119,15 +1119,20 @@
                         <label class="text-sm font-bold">組別<input id="v3-edit-group" maxlength="80" class="block w-full mt-1 p-3 border rounded-xl"></label>
                         <label class="text-sm font-bold">姓名<input id="v3-edit-name" maxlength="80" class="block w-full mt-1 p-3 border rounded-xl"></label>
                         <fieldset class="md:col-span-2 border border-slate-200 rounded-xl p-3 bg-white">
-                            <legend class="px-1 text-sm font-bold">身分權限（可複選）</legend>
-                            <div id="v3-edit-roles" class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-sm">
-                                <label class="flex items-center gap-2 p-2 border rounded-lg cursor-pointer"><input type="checkbox" value="學員" data-v3-role>組員／學員</label>
-                                <label class="flex items-center gap-2 p-2 border rounded-lg cursor-pointer"><input type="checkbox" value="LEADER" data-v3-role>組長</label>
-                                <label class="flex items-center gap-2 p-2 border rounded-lg cursor-pointer"><input type="checkbox" value="發布員" data-v3-role>發布員</label>
-                                <label class="flex items-center gap-2 p-2 border rounded-lg cursor-pointer"><input type="checkbox" value="TEACHER" data-v3-role>老師</label>
-                                <label class="flex items-center gap-2 p-2 border rounded-lg cursor-pointer"><input type="checkbox" value="ADMIN" data-v3-role>管理員</label>
+                            <legend class="px-1 text-sm font-bold">主要角色（單選）</legend>
+                            <div id="v3-edit-roles" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">
+                                <label class="flex items-center gap-2 p-3 border rounded-lg cursor-pointer"><input type="radio" name="v3-primary-role" value="學員" data-v3-role onchange="v3SyncRoleForm()">組員／學員</label>
+                                <label class="flex items-center gap-2 p-3 border rounded-lg cursor-pointer"><input type="radio" name="v3-primary-role" value="LEADER" data-v3-role onchange="v3SyncRoleForm()">組長</label>
+                                <label class="flex items-center gap-2 p-3 border rounded-lg cursor-pointer"><input type="radio" name="v3-primary-role" value="TEACHER" data-v3-role onchange="v3SyncRoleForm()">老師</label>
+                                <label class="flex items-center gap-2 p-3 border rounded-lg cursor-pointer"><input type="radio" name="v3-primary-role" value="ADMIN" data-v3-role onchange="v3SyncRoleForm()">管理員</label>
                             </div>
-                            <p id="v3-role-hint" class="mt-2 text-xs text-slate-500">權限可合併，例如組長兼發布員；組長的管理範圍仍限自己組別。</p>
+                            <div class="mt-3 pt-3 border-t border-slate-100">
+                                <label class="flex items-center gap-2 text-sm font-bold cursor-pointer">
+                                    <input type="checkbox" id="v3-edit-publisher" value="發布員" onchange="v3PublishExtra=this.checked">額外公告發布權限
+                                </label>
+                                <p id="v3-publish-hint" class="mt-1 text-xs text-slate-500" aria-live="polite">組員或組長可額外取得公告發布權限。</p>
+                            </div>
+                            <p id="v3-role-hint" class="hidden mt-2 text-xs text-amber-700" aria-live="polite"></p>
                         </fieldset>
                         <label id="v3-new-password-label" class="text-sm font-bold">初始密碼（選填，空白則由使用者註冊）<input id="v3-edit-password" type="password" autocomplete="new-password" minlength="8" class="block w-full mt-1 p-3 border rounded-xl"></label>
                     </div>
@@ -4190,6 +4195,29 @@
         }
         // V3.2 使用者管理：所有操作由 GAS 驗證管理員權限。
         let v3UsersList=[],v3EditingUser=null,v3ImportPlan=null,v3UsersLoaded=false;
+        let v3PublishExtra=false,v3RoleNeedsConfirmation=false;
+        const v3PrimaryRoleValues={admin:'ADMIN',teacher:'TEACHER',leader:'LEADER',student:'學員'};
+        function v3RoleFormState(value){
+            const parsed=roleParse(value||'學員');
+            if(parsed.invalid.length)return {primary:'',extra:false,needsConfirmation:true,warning:'原權限格式無法辨識，請重新選擇主要角色：'+String(value)};
+            const primaryRoles=['admin','teacher','leader','student'].filter(k=>parsed.roles.includes(k));
+            const primary=primaryRoles[0]||'student';
+            const extra=['leader','student'].includes(primary)&&parsed.roles.includes('publisher');
+            return {primary:v3PrimaryRoleValues[primary],extra,needsConfirmation:primaryRoles.length>1,warning:primaryRoles.length>1?'舊帳號同時有多個主要角色，已預選原有最高權限；儲存前請確認要保留的主要角色。':''};
+        }
+        function v3RoleFormValue(primary,extra){
+            if(!Object.values(v3PrimaryRoleValues).includes(primary))return '';
+            return primary+((primary==='學員'||primary==='LEADER')&&extra?',發布員':'');
+        }
+        function v3SyncRoleForm(){
+            const primary=document.querySelector('#v3-edit-roles [data-v3-role]:checked')?.value||'';
+            const box=document.getElementById('v3-edit-publisher');
+            const automatic=primary==='ADMIN'||primary==='TEACHER';
+            box.disabled=automatic||!primary;
+            box.checked=automatic||!!(primary&&v3PublishExtra);
+            const hint=document.getElementById('v3-publish-hint');
+            hint.textContent=automatic?'此角色已具備公告發布權限，無須另外設定。':primary==='LEADER'?'可額外發布公告；組長仍只能管理自己的組別。':primary?'可額外發布公告，不會增加組別管理權限。':'請先選擇主要角色。';
+        }
         function v3IsAdmin() {return roleHas('admin');}
         function v3InitUsersPanel() {
             const panel=document.getElementById('v3-users-panel');
@@ -4247,10 +4275,14 @@
             document.getElementById('v3-user-form-title').textContent=user?'編輯使用者':'新增帳號';
             document.getElementById('v3-edit-group').value=user?.group||'';
             document.getElementById('v3-edit-name').value=user?.name||'';
-            const parsed=roleParse(user?.role||'學員');
-            const selected=parsed.invalid.length?[]:parsed.roles;
-            document.querySelectorAll('#v3-edit-roles [data-v3-role]').forEach(box=>box.checked=selected.includes(rolesFor(box.value)[0]));
-            document.getElementById('v3-role-hint').textContent=parsed.invalid.length?'原權限格式無法辨識，請重新確認並勾選身分後儲存：'+String(user?.role||''):'權限可合併，例如組長兼發布員；組長的管理範圍仍限自己組別。';
+            const roleState=v3RoleFormState(user?.role||'學員');
+            v3PublishExtra=roleState.extra;
+            v3RoleNeedsConfirmation=roleState.needsConfirmation;
+            document.querySelectorAll('#v3-edit-roles [data-v3-role]').forEach(box=>box.checked=box.value===roleState.primary);
+            const roleHint=document.getElementById('v3-role-hint');
+            roleHint.textContent=roleState.warning;
+            roleHint.classList.toggle('hidden',!roleState.warning);
+            v3SyncRoleForm();
             document.getElementById('v3-edit-password').value='';
             document.getElementById('v3-new-password-label').classList.toggle('hidden',!!user);
             document.getElementById('v3-user-editor').scrollIntoView({behavior:'smooth',block:'center'});
@@ -4264,15 +4296,16 @@
         async function v3SaveUserForm() {
             const group=document.getElementById('v3-edit-group').value.trim();
             const name=document.getElementById('v3-edit-name').value.trim();
-            const values=Array.from(document.querySelectorAll('#v3-edit-roles [data-v3-role]:checked')).map(box=>box.value);
-            if(!values.length)return toast('請至少勾選一項身分權限',true);
-            const role=values.join(',');
+            const primary=document.querySelector('#v3-edit-roles [data-v3-role]:checked')?.value||'';
+            const role=v3RoleFormValue(primary,document.getElementById('v3-edit-publisher').checked);
+            if(!role)return toast('請選擇主要角色',true);
             const password=document.getElementById('v3-edit-password').value;
             if(!group||!name) return toast('請輸入組別及姓名',true);
             if(!v3EditingUser&&password&&password.length<8) return toast('初始密碼至少 8 個字元',true);
             const payload={action:v3EditingUser?'adminUpdateUser':'adminCreateUser',group,name,role};
             if(v3EditingUser) Object.assign(payload,{oldGroup:v3EditingUser.group,oldName:v3EditingUser.name});
             else payload.password=password;
+            if(v3RoleNeedsConfirmation&&!confirm('此帳號原有多重或不明權限，即將改為「'+roleLabel(role)+'」。確認儲存？')) return;
             if(v3EditingUser&&(group!==v3EditingUser.group||name!==v3EditingUser.name)&&!confirm('修改組別或姓名將影響登入識別，歷史紀錄不會自動改名。確定繼續？')) return;
             try {
                 await v3AdminPost(payload);
