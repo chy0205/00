@@ -8,8 +8,9 @@
 </head>
 <body><main>
 <header><div class="logo" aria-hidden="true">崇</div><div><h1>崇華整合管理系統</h1><small>00 平台 · LINE 測試</small></div></header>
-<div class="notice"><strong>獨立測試版</strong>｜全部為示範資料，不連接正式 GS、不寫入試算表、不傳送 LINE 訊息。離開頁面後操作紀錄即清除。</div>
+<div class="notice"><strong>獨立測試版</strong>｜操作功能使用示範資料；正式帳號驗證區僅唯讀查詢原有 GS，不寫入試算表、不傳送 LINE 訊息。離開頁面後示範操作紀錄即清除。</div>
 <section class="panel"><div class="line"><h2 style="margin:0">LINE 連線檢查</h2><span id="connection" class="tag">初始化中</span></div><p id="line-info" class="muted" aria-live="polite">正在檢查 LIFF SDK。</p><button id="login" class="secondary full" hidden>使用 LINE 登入測試</button><button id="retry" class="secondary full" hidden>重新載入測試頁</button><button id="close" class="secondary full" hidden>返回 LINE</button><p class="muted">本測試僅確認 LINE 登入及憑證取得狀態，不顯示或傳送憑證，也不代表正式帳號驗證成功。</p></section>
+<section class="panel"><div class="line"><h2 style="margin:0">00 正式帳號驗證</h2><span id="account-status" class="tag">尚未驗證</span></div><p class="muted">沿用原有網站的登入工作階段，僅查詢本人帳號及權限。不會修改正式資料，也不會將示範角色變成正式權限。</p><button id="verify-account" class="full">驗證已登入的 00 帳號</button><p id="account-info" class="result" aria-live="polite"></p><a href="./" referrerpolicy="no-referrer" target="_blank" rel="noopener">前往 00 正式網站登入</a><p class="muted">若顯示尚未登入，請在同一瀏覽器進入正式網站登入，再返回本頁重試。LINE 憑證與正式帳號的直接比對尚未串接。</p></section>
 <section class="panel"><label for="role">切換測試角色（不是正式權限）</label><select id="role"><option value="student">學員（示範）</option><option value="leader">小組長（示範）</option><option value="teacher">講師（示範）</option><option value="admin">管理員（示範）</option></select></section>
 <nav class="grid" id="menu" aria-label="測試功能"></nav>
 <section class="panel" id="screen" aria-label="功能操作"></section>
@@ -19,6 +20,7 @@
 <script>
 "use strict";
 const LIFF_ID="2013165374-QqL2qtQM";
+const ACCOUNT_API="https://script.google.com/macros/s/AKfycbwedFl24sNWaDIEJkJ5AHVkbw6yQTwFswawpfn1i1xvJLX8_Nw0PHr5pHWT9zcyIAfS/exec";
 const $=id=>document.getElementById(id);
 const statusSet=["正常出席","晚到","公假","事假","病假"];
 const members=["測試學員甲","測試學員乙","測試學員丙"];
@@ -60,5 +62,21 @@ async function init(){if(!window.liff){connection("SDK 未載入","無法載入 
 $("login").addEventListener("click",()=>{if(window.liff)try{liff.login({redirectUri:location.origin+location.pathname});}catch(e){connection("登入啟動失敗","請重新開啟 LIFF 測試網址。","tag warn");}});
 $("retry").addEventListener("click",()=>location.reload());
 $("close").addEventListener("click",()=>{if(window.liff&&liff.isInClient())liff.closeWindow();});
+function accountState(label,message,good=false){$("account-status").textContent=label;$("account-status").className=good?"tag ok":"tag warn";$("account-info").textContent=message;}
+async function verifyExistingAccount(){
+ const b=$("verify-account");if(b.disabled)return;b.disabled=true;accountState("驗證中","正在查詢原有網站帳號權限…");
+ try{
+  let saved;try{saved=JSON.parse(localStorage.getItem("sh_user_secure")||"null");}catch(_){}
+  if(!saved||typeof saved.token!=="string"||!saved.token){accountState("尚未登入","請先在 00 正式網站登入，再回來驗證。");return;}
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
+  let response;try{response=await fetch(ACCOUNT_API,{method:"POST",body:JSON.stringify({action:"read",params:{action:"validateSession"},token:saved.token}),signal:controller.signal,referrerPolicy:"no-referrer"});}finally{clearTimeout(timer);}
+  if(!response.ok)throw Error("request failed");
+  const r=await response.json();
+  if(!r.success||typeof r.name!=="string"||typeof r.group!=="string"||!Array.isArray(r.roles)){accountState("未通過驗證","登入可能已逾時或後端版本尚未支援，請回 00 正式網站重新登入。");return;}
+  const labels={admin:"管理員",teacher:"講師",leader:"組長",publisher:"公告發布者",student:"學員",password_reset:"密碼重設授權"};
+  accountState("GS 驗證成功",r.group+"｜"+r.name+"｜"+r.roles.map(x=>labels[x]||"其他權限").join("、"),true);
+ }catch(_){accountState("連線未完成","無法完成正式帳號驗證，請檢查網路後再試。");}finally{b.disabled=false;}
+}
+$("verify-account").addEventListener("click",verifyExistingAccount);
 render();renderHistory();window.addEventListener("DOMContentLoaded",init,{once:true});
 </script></body></html>
