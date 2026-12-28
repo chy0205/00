@@ -10,7 +10,8 @@
 <header><div class="logo" aria-hidden="true">崇</div><div><h1>崇華整合管理系統</h1><small>00 平台 · LINE 測試</small></div></header>
 <div class="notice"><strong>獨立測試版</strong>｜操作功能使用示範資料；正式帳號驗證區僅唯讀查詢原有 GS，不寫入試算表、不傳送 LINE 訊息。離開頁面後示範操作紀錄即清除。</div>
 <section class="panel"><div class="line"><h2 style="margin:0">LINE 連線檢查</h2><span id="connection" class="tag">初始化中</span></div><p id="line-info" class="muted" aria-live="polite">正在檢查 LIFF SDK。</p><button id="login" class="secondary full" hidden>使用 LINE 登入測試</button><button id="retry" class="secondary full" hidden>重新載入測試頁</button><button id="close" class="secondary full" hidden>返回 LINE</button><p class="muted">本測試僅確認 LINE 登入及憑證取得狀態，不顯示或傳送憑證，也不代表正式帳號驗證成功。</p></section>
-<section class="panel"><div class="line"><h2 style="margin:0">00 正式帳號驗證</h2><span id="account-status" class="tag">尚未驗證</span></div><p class="muted">診斷版本 V5｜沿用原有網站的登入工作階段，僅查詢本人帳號及權限。不會修改正式資料，也不會將示範角色變成正式權限。</p><button id="verify-account" class="full">驗證已登入的 00 帳號</button><p id="account-info" class="result" aria-live="polite"></p><button id="binding-check" class="secondary full">查詢正式帳號 LINE 綁定狀態</button><p id="binding-info" class="result" aria-live="polite"></p><p class="muted">此查詢只確認目前正式帳號是否已有綁定，不會比對本手機 LINE 身分，也不會新增或解除綁定。</p><a href="./" referrerpolicy="no-referrer" target="_blank" rel="noopener">前往 00 正式網站登入</a><p class="muted">若顯示尚未登入，請在同一瀏覽器進入正式網站登入，再返回本頁重試。LINE 憑證與正式帳號的直接比對尚未串接。</p></section>
+<section class="panel"><div class="line"><h2 style="margin:0">00 正式帳號驗證</h2><span id="account-status" class="tag">尚未驗證</span></div><p class="muted">診斷版本 V6｜沿用原有網站的登入工作階段，僅查詢本人帳號及權限。不會修改正式資料，也不會將示範角色變成正式權限。</p><button id="verify-account" class="full">驗證已登入的 00 帳號</button><p id="account-info" class="result" aria-live="polite"></p><button id="binding-check" class="secondary full">查詢正式帳號 LINE 綁定狀態</button><p id="binding-info" class="result" aria-live="polite"></p><p class="muted">此查詢只確認目前正式帳號是否已有綁定，不會比對本手機 LINE 身分，也不會新增或解除綁定。</p><a href="./" referrerpolicy="no-referrer" target="_blank" rel="noopener">前往 00 正式網站登入</a><p class="muted">若顯示尚未登入，請在同一瀏覽器進入正式網站登入，再返回本頁重試。LINE 憑證與正式帳號的直接比對尚未串接。</p></section>
+<section class="panel"><h2>正式帳號功能選單預覽</h2><p id="official-menu-note" class="muted">請先驗證正式帳號。此區依 GS 回傳權限顯示，僅預覽，不執行正式操作。</p><div id="official-menu" class="grid"></div><a href="./">前往正式系統操作</a></section>
 <section class="panel"><label for="role">切換測試角色（不是正式權限）</label><select id="role"><option value="student">學員（示範）</option><option value="leader">小組長（示範）</option><option value="teacher">講師（示範）</option><option value="admin">管理員（示範）</option></select></section>
 <nav class="grid" id="menu" aria-label="測試功能"></nav>
 <section class="panel" id="screen" aria-label="功能操作"></section>
@@ -62,7 +63,22 @@ async function init(){if(!window.liff){connection("SDK 未載入","無法載入 
 $("login").addEventListener("click",()=>{if(window.liff)try{liff.login({redirectUri:location.origin+location.pathname});}catch(e){connection("登入啟動失敗","請重新開啟 LIFF 測試網址。","tag warn");}});
 $("retry").addEventListener("click",()=>location.reload());
 $("close").addEventListener("click",()=>{if(window.liff&&liff.isInClient())liff.closeWindow();});
-function accountState(label,message,good=false){$("account-status").textContent=label;$("account-status").className=good?"tag ok":"tag warn";$("account-info").textContent=message;}
+function accountState(label,message,good=false){$("official-menu").replaceChildren();$("official-menu-note").textContent="請先驗證正式帳號。此區僅預覽，不執行正式操作。";$("account-status").textContent=label;$("account-status").className=good?"tag ok":"tag warn";$("account-info").textContent=message;}
+function renderOfficialMenu(raw){
+ const aliases={admin:"admin","管理員":"admin",teacher:"teacher","老師":"teacher","教師":"teacher","講師":"teacher",leader:"leader","組長":"leader","小組長":"leader",student:"student",member:"student","學員":"student","組員":"student",publisher:"publisher","發布員":"publisher","發佈員":"publisher",password_reset:"password_reset",reset_password:"password_reset","重設密碼":"password_reset","重設密碼權限":"password_reset"};
+ const parts=raw.flatMap(x=>x.split(/[,，、/／|｜+＋;；&＆]+/)).map(x=>x.trim().toLowerCase()).filter(Boolean);
+ const known=parts.length>0&&parts.every(x=>Object.prototype.hasOwnProperty.call(aliases,x));
+ const roles=known?parts.map(x=>aliases[x]):[];
+ const has=(...r)=>r.some(x=>roles.includes(x));
+ const items=[["📍","本人簽到"],["📅","個人出席紀錄"],["📝","課程測驗"],["📣","最新公告"]];
+ if(has("admin","teacher","leader"))items.push(["👥","代理請假"],["✏️","修改出席"],["🏅","學員加分"]);
+ if(has("admin","teacher"))items.push(["⏱","測驗管理"]);
+ if(has("admin","teacher","publisher"))items.push(["📋","發布公告"]);
+ const menu=$("official-menu");menu.replaceChildren();
+ if(!known){$("official-menu-note").textContent="權限格式待核對，暫不顯示正式功能。";return;}
+ $("official-menu-note").textContent="依本次 GS 驗證結果顯示；僅功能預覽，實際操作仍由正式 GS 授權。組長僅限自己組別。";
+ items.forEach(([glyph,label])=>{const tile=node("button","");tile.disabled=true;append(tile,node("span",glyph,"glyph"),node("span",label));menu.append(tile);});
+}
 async function verifyExistingAccount(){
  const b=$("verify-account");if(b.disabled)return;b.disabled=true;accountState("驗證中","正在查詢原有網站帳號權限…");
  try{
@@ -70,20 +86,21 @@ async function verifyExistingAccount(){
   if(!saved||typeof saved.token!=="string"||!saved.token){accountState("尚未登入","請先在 00 正式網站登入，再回來驗證。");return;}
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
   let response;try{response=await fetch(ACCOUNT_API,{method:"POST",body:JSON.stringify({action:"read",params:{action:"validateSession"},token:saved.token}),signal:controller.signal,referrerPolicy:"no-referrer"});}finally{clearTimeout(timer);}
-  if(!response.ok){accountState("HTTP 錯誤","診斷 V5｜HTTP "+response.status);return;}
-  let r;try{r=await response.json();}catch(_){accountState("回傳格式錯誤","診斷 V5｜GS 未回傳有效 JSON。");return;}
+  if(!response.ok){accountState("HTTP 錯誤","診斷 V6｜HTTP "+response.status);return;}
+  let r;try{r=await response.json();}catch(_){accountState("回傳格式錯誤","診斷 V6｜GS 未回傳有效 JSON。");return;}
   if(!r || r.success!==true){
    const err=String(r?.error||r?.message||"");
    const kind=/未定義|未知|不支援|無效.*動作/i.test(err)?"後端不支援驗證動作":/逾時|過期|expired/i.test(err)?"登入憑證逾時":/登入|憑證|token|session|撤銷/i.test(err)?"登入憑證未獲接受":/權限|授權/i.test(err)?"後端拒絕權限":"後端回傳失敗（未分類）";
-   accountState("未通過驗證","診斷 V5｜"+kind+"；請將此畫面提供給維護人員。");return;
+   accountState("未通過驗證","診斷 V6｜"+kind+"；請將此畫面提供給維護人員。");return;
   }
-  if(typeof r.name!=="string"||typeof r.group!=="string"){accountState("回傳格式不同","診斷 V5｜GS 回傳成功，但缺少姓名或組別。");return;}
+  if(typeof r.name!=="string"||typeof r.group!=="string"){accountState("回傳格式不同","診斷 V6｜GS 回傳成功，但缺少姓名或組別。");return;}
   const legacy=!Array.isArray(r.roles);
-  if(legacy && (typeof r.role!=="string"||!r.role.trim())){accountState("回傳格式不同","診斷 V5｜GS 未提供可辨識的權限欄位。");return;}
+  if(legacy && (typeof r.role!=="string"||!r.role.trim())){accountState("回傳格式不同","診斷 V6｜GS 未提供可辨識的權限欄位。");return;}
   const verifiedRoles=legacy?[r.role]:r.roles;
-  if(!verifiedRoles.length||verifiedRoles.some(x=>typeof x!=="string"||!x.trim())){accountState("回傳格式不同","診斷 V5｜權限欄位格式無效。");return;}
+  if(!verifiedRoles.length||verifiedRoles.some(x=>typeof x!=="string"||!x.trim())){accountState("回傳格式不同","診斷 V6｜權限欄位格式無效。");return;}
   const labels={admin:"管理員",teacher:"講師",leader:"組長",publisher:"公告發布者",student:"學員",password_reset:"密碼重設授權"};
   accountState("GS 驗證成功",r.group+"｜"+r.name+"｜"+verifiedRoles.map(x=>labels[x.trim().toLowerCase()]||"其他權限（待核對）").join("、")+(legacy?"｜舊版單一權限格式（唯讀）":"｜新版多權限格式（唯讀）"),true);
+  renderOfficialMenu(verifiedRoles);
  }catch(_){accountState("連線未完成","無法完成正式帳號驗證，請檢查網路後再試。");}finally{b.disabled=false;}
 }
 $("verify-account").addEventListener("click",verifyExistingAccount);
