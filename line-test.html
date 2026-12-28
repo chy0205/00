@@ -10,7 +10,7 @@
 <header><div class="logo" aria-hidden="true">崇</div><div><h1>崇華整合管理系統</h1><small>00 平台 · LINE 測試</small></div></header>
 <div class="notice"><strong>獨立測試版</strong>｜操作功能使用示範資料；正式帳號驗證區僅唯讀查詢原有 GS，不寫入試算表、不傳送 LINE 訊息。離開頁面後示範操作紀錄即清除。</div>
 <section class="panel"><div class="line"><h2 style="margin:0">LINE 連線檢查</h2><span id="connection" class="tag">初始化中</span></div><p id="line-info" class="muted" aria-live="polite">正在檢查 LIFF SDK。</p><button id="login" class="secondary full" hidden>使用 LINE 登入測試</button><button id="retry" class="secondary full" hidden>重新載入測試頁</button><button id="close" class="secondary full" hidden>返回 LINE</button><p class="muted">本測試僅確認 LINE 登入及憑證取得狀態，不顯示或傳送憑證，也不代表正式帳號驗證成功。</p></section>
-<section class="panel"><div class="line"><h2 style="margin:0">00 正式帳號驗證</h2><span id="account-status" class="tag">尚未驗證</span></div><p class="muted">診斷版本 V3｜沿用原有網站的登入工作階段，僅查詢本人帳號及權限。不會修改正式資料，也不會將示範角色變成正式權限。</p><button id="verify-account" class="full">驗證已登入的 00 帳號</button><p id="account-info" class="result" aria-live="polite"></p><a href="./" referrerpolicy="no-referrer" target="_blank" rel="noopener">前往 00 正式網站登入</a><p class="muted">若顯示尚未登入，請在同一瀏覽器進入正式網站登入，再返回本頁重試。LINE 憑證與正式帳號的直接比對尚未串接。</p></section>
+<section class="panel"><div class="line"><h2 style="margin:0">00 正式帳號驗證</h2><span id="account-status" class="tag">尚未驗證</span></div><p class="muted">診斷版本 V4｜沿用原有網站的登入工作階段，僅查詢本人帳號及權限。不會修改正式資料，也不會將示範角色變成正式權限。</p><button id="verify-account" class="full">驗證已登入的 00 帳號</button><p id="account-info" class="result" aria-live="polite"></p><a href="./" referrerpolicy="no-referrer" target="_blank" rel="noopener">前往 00 正式網站登入</a><p class="muted">若顯示尚未登入，請在同一瀏覽器進入正式網站登入，再返回本頁重試。LINE 憑證與正式帳號的直接比對尚未串接。</p></section>
 <section class="panel"><label for="role">切換測試角色（不是正式權限）</label><select id="role"><option value="student">學員（示範）</option><option value="leader">小組長（示範）</option><option value="teacher">講師（示範）</option><option value="admin">管理員（示範）</option></select></section>
 <nav class="grid" id="menu" aria-label="測試功能"></nav>
 <section class="panel" id="screen" aria-label="功能操作"></section>
@@ -70,17 +70,20 @@ async function verifyExistingAccount(){
   if(!saved||typeof saved.token!=="string"||!saved.token){accountState("尚未登入","請先在 00 正式網站登入，再回來驗證。");return;}
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
   let response;try{response=await fetch(ACCOUNT_API,{method:"POST",body:JSON.stringify({action:"read",params:{action:"validateSession"},token:saved.token}),signal:controller.signal,referrerPolicy:"no-referrer"});}finally{clearTimeout(timer);}
-  if(!response.ok){accountState("HTTP 錯誤","診斷 V3｜HTTP "+response.status);return;}
-  let r;try{r=await response.json();}catch(_){accountState("回傳格式錯誤","診斷 V3｜GS 未回傳有效 JSON。");return;}
+  if(!response.ok){accountState("HTTP 錯誤","診斷 V4｜HTTP "+response.status);return;}
+  let r;try{r=await response.json();}catch(_){accountState("回傳格式錯誤","診斷 V4｜GS 未回傳有效 JSON。");return;}
   if(!r || r.success!==true){
    const err=String(r?.error||r?.message||"");
    const kind=/未定義|未知|不支援|無效.*動作/i.test(err)?"後端不支援驗證動作":/逾時|過期|expired/i.test(err)?"登入憑證逾時":/登入|憑證|token|session|撤銷/i.test(err)?"登入憑證未獲接受":/權限|授權/i.test(err)?"後端拒絕權限":"後端回傳失敗（未分類）";
-   accountState("未通過驗證","診斷 V3｜"+kind+"；請將此畫面提供給維護人員。");return;
+   accountState("未通過驗證","診斷 V4｜"+kind+"；請將此畫面提供給維護人員。");return;
   }
-  if(typeof r.name!=="string"||typeof r.group!=="string"){accountState("回傳格式不同","診斷 V3｜GS 回傳成功，但缺少姓名或組別。");return;}
-  if(!Array.isArray(r.roles)){accountState("回傳格式不同","診斷 V3｜GS 回傳成功，但缺少新版 roles 陣列；舊版 role 欄位："+(typeof r.role==="string"?"存在":"不存在")+"。");return;}
+  if(typeof r.name!=="string"||typeof r.group!=="string"){accountState("回傳格式不同","診斷 V4｜GS 回傳成功，但缺少姓名或組別。");return;}
+  const legacy=!Array.isArray(r.roles);
+  if(legacy && (typeof r.role!=="string"||!r.role.trim())){accountState("回傳格式不同","診斷 V4｜GS 未提供可辨識的權限欄位。");return;}
+  const verifiedRoles=legacy?[r.role]:r.roles;
+  if(!verifiedRoles.length||verifiedRoles.some(x=>typeof x!=="string"||!x.trim())){accountState("回傳格式不同","診斷 V4｜權限欄位格式無效。");return;}
   const labels={admin:"管理員",teacher:"講師",leader:"組長",publisher:"公告發布者",student:"學員",password_reset:"密碼重設授權"};
-  accountState("GS 驗證成功",r.group+"｜"+r.name+"｜"+r.roles.map(x=>labels[x]||"其他權限").join("、"),true);
+  accountState("GS 驗證成功",r.group+"｜"+r.name+"｜"+verifiedRoles.map(x=>labels[x.trim().toLowerCase()]||"其他權限（待核對）").join("、")+(legacy?"｜舊版單一權限格式（唯讀）":"｜新版多權限格式（唯讀）"),true);
  }catch(_){accountState("連線未完成","無法完成正式帳號驗證，請檢查網路後再試。");}finally{b.disabled=false;}
 }
 $("verify-account").addEventListener("click",verifyExistingAccount);
