@@ -1565,6 +1565,7 @@ function v2Post(e) {
     if(action==='lineStart') return JSONResponse(lineStart_());
     if(action==='lineCallback') return JSONResponse(lineCallback_(p));
     if(action==='lineBind') return JSONResponse(lineBind_(p));
+    if(action==='lineLiffMatch') return JSONResponse(lineLiffMatch_(p));
     const user=v2Session(p.token);
     if(['adminRegradeMonths','adminPreviewMonthRegrade','adminApplyMonthRegrade'].includes(action)) {
       v2Require(user,['admin']);
@@ -1672,6 +1673,18 @@ function lineCallback_(p){
   });
   if(!result.needsBinding)logAction(result.name,result.group,'LINE 登入','LINE 身分驗證成功',result.name);
   return result;
+}
+// LIFF identity comparison only: no binding changes or new session issuance.
+function lineLiffMatch_(p){
+  const user=v2Session(p.token);
+  const cfg=lineConfig_();
+  if(typeof p.idToken!=='string'||!p.idToken||p.idToken.length>8192)throw Error('LINE 身分憑證無效');
+  const verified=lineProviderPost_('https://api.line.me/oauth2/v2.1/verify',{id_token:p.idToken,client_id:cfg.id});
+  if(verified.iss!=='https://access.line.me'||String(verified.aud)!==String(cfg.id)||typeof verified.sub!=='string'||!verified.sub||!(Number(verified.exp)>Date.now()/1000))throw Error('LINE 身分驗證失敗');
+  const key=LINE_BIND_PREFIX_+lineHash_(cfg.id+':'+verified.sub);
+  const raw=PropertiesService.getScriptProperties().getProperty(key);
+  const binding=raw?JSON.parse(raw):null;
+  return {success:true,matched:!!binding&&binding.group===user.group&&binding.name===user.name};
 }
 function lineBind_(p){
   if(!/^[a-f0-9]{64}$/.test(String(p.ticket)))throw Error('請重新進行 LINE 授權');
