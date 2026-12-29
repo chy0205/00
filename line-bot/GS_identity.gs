@@ -360,24 +360,30 @@ function lb2SaveGuide_(u,uid,kind,target,value,stage){
   c.put(lb2GuideKey_(uid),JSON.stringify({kind,group:target.group,name:target.name,value,stage,binding:u.bindingId,at:Date.now()}),180);
 }
 // Natural commands use exact roster prefixes, never fuzzy name matching.
+// Recognize an operation-shaped message, but never act without an exact roster prefix.
+function lb2NaturalCandidate_(text){
+  return /(正常出席|晚到|公假|事假|病假|加分|[^\s0-9０-９][ \t\u3000]*[+＋]?[0-9０-９]+)/.test(text.split(/\r\n|\n|\r/)[0]);
+}
 function lb2NaturalParse_(tail){
   tail=tail.trim();
   const m=/^(正常出席|晚到|公假|事假|病假)\s*[:：]?\s*([\s\S]*)$/.exec(tail);
   if(m)return {kind:'修改出席',value:m[1],reason:m[2].trim()||'保留'};
   const lines=tail.split(/\r?\n/),first=lines.shift().trim(),extra=lines.join('\n').trim();
   const digits=x=>x.replace(/[０-９]/g,c=>String(c.charCodeAt(0)-65296));
-  const head=/^加分\s*([0-9０-９]+)\s*(?:分)?\s*[:：]?\s*(.*)$/.exec(first);
-  const end=/^(.+?)\s+([0-9０-９]+)\s*分?$/.exec(first)||/^([^\d０-９]+?)([0-9０-９]+)\s*分?$/.exec(first);
-  const b=head||end;
-  if(!b)return null;
-  const value=digits(head?b[1]:b[2]),reason=[(head?b[2]:b[1]).trim(),extra].filter(Boolean).join('\n');
-  if(!Number.isSafeInteger(+value)||+value<1)return null;
+  // Both "廖琴20主動積極" and "廖琴讀經打卡 125" retain the exact matched account.
+  // Disallow a decimal/date/time immediately after the score rather than silently truncating it.
+  const head=/^(?:加分\s*)?[+＋]?([0-9０-９]+)([\s\S]*)$/.exec(first);
+  if(head&&/^[.．/／:：,，\-－～~][0-9０-９]/.test(head[2]))return null;
+  const end=!head&&(/^(.+?)\s+([0-9０-９]+)\s*分?$/.exec(first)||/^([^\d０-９]+?)([0-9０-９]+)\s*分?$/.exec(first));
+  if(!head&&!end)return null;
+  const value=digits(head?head[1]:end[2]);
+  const reason=[(head?head[2].replace(/^分(?!享|析|類|工|配|組|發|辨|擔|別|鐘|秒|數)/,'').replace(/^\s*[:：]?\s*/,''):end[1]).trim(),extra].filter(Boolean).join('\n');
   return {kind:'加分',value,reason};
 }
 function lb2Natural_(u,uid,text){
   if(!lb2IsStaff_(u))return null;
   // Avoid roster reads for ordinary text without a recognizable operation shape.
-  if(!/(正常出席|晚到|公假|事假|病假|加分|[0-9０-９]+\s*分?(?:\r?\n|$))/.test(text))return null;
+  if(!lb2NaturalCandidate_(text))return null;
   const cross=u.roles.some(r=>['admin','teacher'].includes(r)),hits=[];
   for(const row of lb2Users_()){
     const group=String(row[0]).trim(),name=String(row[1]).trim();
@@ -393,6 +399,7 @@ function lb2Natural_(u,uid,text){
   const candidates=hits.filter(x=>x.prefix.length===longest);
   const unique=Array.from(new Map(candidates.map(x=>[JSON.stringify([x.group,x.name]),x])).values());
   if(unique.length!==1){
+    const c=CacheService.getScriptCache();c.remove(lb2GuideKey_(uid));c.remove(lb2PendingKey_(uid));
     const buttons=unique.slice(0,10).map(x=>{
       const command=[x.kind,x.group,x.name,x.value,x.reason].join('｜');
       return command.length<=300&&!/[|｜]/.test(x.reason)&&x.reason?lb2Button_((x.group+' '+x.name).slice(0,20),command):null;
@@ -400,6 +407,7 @@ function lb2Natural_(u,uid,text){
     return lb2Result_('找到同名帳號，請選擇正確組別，或重新輸入「組別 姓名＋操作內容」。'+(unique.length>10?'\n尚有其他同名帳號，請直接指定組別。':''),buttons);
   }
   const x=unique[0];
+  if(x.kind==='加分'&&(!/^\d+$/.test(x.value)||!Number.isSafeInteger(+x.value)||+x.value<1))lb2Fail_('加分須為有效的正整數。');
   if(x.kind==='加分'&&!x.reason)return lb2Guide_(u,uid,['選備註',x.kind,x.group,x.name,x.value]);
   return lb2Preview_(u,uid,[x.kind,x.group,x.name,x.value,x.reason]);
 }
@@ -530,12 +538,16 @@ function lb2BonusReport_(u,uid,text){
 }
 function lb2FreeText_(uid,text){
   const c=CacheService.getScriptCache(),raw=c.get(lb2GuideKey_(uid)),pending=c.get(lb2PendingKey_(uid));
-  if(!raw&&!pending){
-    // Ordinary messages remain silent; only plausible commands need identity/roster checks.
-    if(!/(正常出席|晚到|公假|事假|病假|加分|[0-9０-９]+\s*分?(?:\r?\n|$))/.test(text))return {success:true,silent:true};
-    return lb2Natural_(lb2Actor_(uid),uid,text)||{success:true,silent:true};
+  // A complete roster-matched command can start a new preview even if an older guide is active.
+  // A bare score (or "第2筆 50") falls through to the existing pending edit path.
+  let u;
+  if(lb2NaturalCandidate_(text)){
+    u=lb2Actor_(uid);
+    const natural=lb2Natural_(u,uid,text);
+    if(natural)return natural;
   }
-  const u=lb2Actor_(uid);
+  if(!raw&&!pending)return {success:true,silent:true};
+  u=u||lb2Actor_(uid);
   lb2Require_(u,['admin','teacher','leader']);
   const normalized=text.replace(/[０-９]/g,x=>String(x.charCodeAt(0)-65296));
   const number=/^\d+$/.test(normalized);
