@@ -75,7 +75,13 @@ function lb2Group_(u,g){
 function lb2Target_(u,g,n){
   g=lb2Group_(u,g); n=String(n||'').trim();
   if(!n||n.length>80)lb2Fail_('請填寫正確姓名。');
-  const found=v2Find(g,n);
+  let found=v2Find(g,n);
+  if(!found){
+    const key=lb2NameKey_(n);
+    const matches=lb2Users_().filter(r=>String(r[0]).trim()===g&&lb2NameKey_(String(r[1]).trim())===key);
+    if(matches.length>1)lb2Fail_('本組有多個忽略空格後相同的姓名，請使用正式名單的完整姓名。');
+    if(matches.length===1)found=v2Find(g,String(matches[0][1]).trim());
+  }
   if(!found)lb2Fail_('找不到該組別及姓名，請先查詢組員名單。');
   return {group:String(found.data[0]).trim(),name:String(found.data[1]).trim()};
 }
@@ -384,18 +390,31 @@ function lb2NaturalParse_(tail){
   const reason=[(head?head[2].replace(/^分(?!享|析|類|工|配|組|發|辨|擔|別|鐘|秒|數)/,'').replace(/^\s*[:：]?\s*/,''):middle?middle[1]:end[1]).trim(),middle?'備註：'+middle[3].trim():'',extra].filter(Boolean).join('\n');
   return {kind:'加分',value,reason};
 }
-function lb2Natural_(u,uid,text,inspect=false){
+// Spaces inside registered Chinese names are display formatting, not a different spelling.
+function lb2NameKey_(value){return String(value||'').replace(/[ \t\u3000\u00a0]/g,'');}
+function lb2NaturalPrefix_(text){
+  let key='';const ends=[];
+  for(let i=0;i<text.length;i++){
+    const ch=text.charAt(i);
+    if(/[ \t\u3000\u00a0]/.test(ch))continue;
+    key+=ch;ends.push(i+1);
+  }
+  return {key,ends};
+}
+function lb2Natural_(u,uid,text,inspect=false,explicitBonus=false){
   if(!lb2IsStaff_(u))return null;
   // Avoid roster reads for ordinary text without a recognizable operation shape.
   if(!lb2NaturalCandidate_(text))return null;
-  const cross=u.roles.some(r=>['admin','teacher'].includes(r)),hits=[];
+  const cross=u.roles.some(r=>['admin','teacher'].includes(r)),hits=[],input=lb2NaturalPrefix_(text);
   for(const row of lb2Users_()){
     const group=String(row[0]).trim(),name=String(row[1]).trim();
     if(!cross&&group!==u.group)continue;
-    for(const prefix of [group+' '+name,group+name,name]){
-      if(!text.startsWith(prefix))continue;
-      const parsed=lb2NaturalParse_(text.slice(prefix.length));
-      if(parsed)hits.push({group,name,prefix, ...parsed});
+    const prefixes=[lb2NameKey_(group)+lb2NameKey_(name)];
+    if(!explicitBonus||group===u.group)prefixes.push(lb2NameKey_(name));
+    for(const prefix of prefixes){
+      if(!prefix||!input.key.startsWith(prefix))continue;
+      const parsed=lb2NaturalParse_(text.slice(input.ends[prefix.length-1]));
+      if(parsed&&(!explicitBonus||parsed.kind==='加分'))hits.push({group,name,prefix, ...parsed});
     }
   }
   if(!hits.length)return null;
@@ -467,6 +486,7 @@ function lb2SpaceBonus_(u,uid,text){
     match=/^(\S+?)\s+(\S+?)\s+([+＋]?[0-9０-９]+分?)(?:\s+([\s\S]*))?$/.exec(body);
     if(match){group=match[1];name=match[2];points=match[3];reason=match[4]||'';}
   }
+  if(!match){const natural=lb2Natural_(u,uid,body,false,true);if(natural)return natural;}
   if(!match)lb2Fail_('加分格式：加分 組別 姓名 分數 原因\n本組可省略組別；組別或姓名包含空格時，請使用「｜」分隔或多行加分回報。');
   points=lb2BonusPointsText_(points);reason=reason.trim();
   if(!/^\d+$/.test(points)||!Number.isSafeInteger(+points)||+points<1)lb2Fail_('加分須為有效的正整數。');
@@ -649,11 +669,11 @@ function lineBotCommand_(p){
       const u=lb2Actor_(uid),content=text.replace(/^解析測試[ \t\u3000]+/,'');
       lb2Require_(u,['admin','teacher','leader']);
       const r=lb2Natural_(u,uid,content,true);
-      return lb2Result_('00 LINE 聊天後端版本：2026.12.29-r7\n'+(r?r.message:'未找到可操作的姓名或格式。請核對正式名單與組別。')+'\n此功能不會寫入資料。');
+      return lb2Result_('00 LINE 聊天後端版本：2026.12.29-r8\n'+(r?r.message:'未找到可操作的姓名或格式。請核對正式名單與組別。')+'\n此功能不會寫入資料。');
     }
     if(['LINE版本','系統版本','LINE 版本'].includes(text)){
       const u=lb2Actor_(uid);
-      return lb2Result_('00 LINE 聊天後端版本：2026.12.29-r7\n目前帳號：'+u.group+' '+u.name+'\n權限：'+u.roles.map(r=>LB2_ROLES_[r]).join('、')+'\n正式寫入：'+(lb2Writes_(uid)?'已開啟':'未開啟'));
+      return lb2Result_('00 LINE 聊天後端版本：2026.12.29-r8\n目前帳號：'+u.group+' '+u.name+'\n權限：'+u.roles.map(r=>LB2_ROLES_[r]).join('、')+'\n正式寫入：'+(lb2Writes_(uid)?'已開啟':'未開啟'));
     }
     const match=/^(確認|取消) ([a-f0-9]{32})$/.exec(text);
     if(match)return v2WithLock(()=>lb2Confirm_(lb2Actor_(uid),uid,match[2],match[1]==='取消'));
