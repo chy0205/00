@@ -384,7 +384,7 @@ function lb2NaturalParse_(tail){
   const reason=[(head?head[2].replace(/^分(?!享|析|類|工|配|組|發|辨|擔|別|鐘|秒|數)/,'').replace(/^\s*[:：]?\s*/,''):middle?middle[1]:end[1]).trim(),middle?'備註：'+middle[3].trim():'',extra].filter(Boolean).join('\n');
   return {kind:'加分',value,reason};
 }
-function lb2Natural_(u,uid,text){
+function lb2Natural_(u,uid,text,inspect=false){
   if(!lb2IsStaff_(u))return null;
   // Avoid roster reads for ordinary text without a recognizable operation shape.
   if(!lb2NaturalCandidate_(text))return null;
@@ -403,6 +403,7 @@ function lb2Natural_(u,uid,text){
   const candidates=hits.filter(x=>x.prefix.length===longest);
   const unique=Array.from(new Map(candidates.map(x=>[JSON.stringify([x.group,x.name]),x])).values());
   if(unique.length!==1){
+    if(inspect)return lb2Result_('找到同名帳號：'+unique.map(x=>x.group+' '+x.name).slice(0,10).join('、')+'。請指定組別。');
     const c=CacheService.getScriptCache();c.remove(lb2GuideKey_(uid));c.remove(lb2PendingKey_(uid));
     const buttons=unique.slice(0,10).map(x=>{
       const command=[x.kind,x.group,x.name,x.value,x.reason].join('｜');
@@ -411,6 +412,7 @@ function lb2Natural_(u,uid,text){
     return lb2Result_('找到同名帳號，請選擇正確組別，或重新輸入「組別 姓名＋操作內容」。'+(unique.length>10?'\n尚有其他同名帳號，請直接指定組別。':''),buttons);
   }
   const x=unique[0];
+  if(inspect)return lb2Result_('已辨識：'+x.group+' '+x.name+'\n類型：'+x.kind+'\n分數／狀態：'+x.value+'\n原因：'+(x.reason||'尚未填寫')+'\n本次僅檢查，未建立或送出資料。');
   if(x.kind==='加分'&&(!/^\d+$/.test(x.value)||!Number.isSafeInteger(+x.value)||+x.value<1))lb2Fail_('加分須為有效的正整數。');
   if(x.kind==='加分'&&!x.reason)return lb2Guide_(u,uid,['選備註',x.kind,x.group,x.name,x.value]);
   return lb2Preview_(u,uid,[x.kind,x.group,x.name,x.value,x.reason]);
@@ -550,7 +552,16 @@ function lb2FreeText_(uid,text){
     const natural=lb2Natural_(u,uid,text);
     if(natural)return natural;
   }
-  if(!raw&&!pending)return {success:true,silent:true};
+  if(!raw&&!pending){
+    // In the dedicated bot, plausible Chinese name/score reports should not disappear silently.
+    // Do not disclose whether a record exists outside the current actor's permitted groups.
+    const first=text.split(/\r\n|\n|\r/)[0];
+    if(u&&/(加分|讀經|打卡|主動積極)/.test(first)&&/^[\u3400-\u9fff]{2,30}(?:[ \t\u3000]*[\u3400-\u9fff]{1,30})?[ \t\u3000]*[+＋]?[0-9０-９]+/.test(first)){
+      if(!lb2IsStaff_(u))return lb2Result_('目前帳號沒有加分權限，請聯絡組長以上人員。');
+      return lb2Result_('未能辨識可操作的姓名或分數，未寫入資料。\n請確認姓名及組別與正式名單一致，或改用「加分｜組別｜姓名｜分數｜原因」。',[lb2Button_('組員名單','組員名單')]);
+    }
+    return {success:true,silent:true};
+  }
   u=u||lb2Actor_(uid);
   lb2Require_(u,['admin','teacher','leader']);
   const normalized=text.replace(/[０-９]/g,x=>String(x.charCodeAt(0)-65296));
@@ -634,6 +645,16 @@ function lineBotCommand_(p){
     const payload=JSON.parse(raw);
     if(!payload||typeof payload.text!=='string'||payload.text.length>3000||!Number.isSafeInteger(payload.eventTime)||Math.abs(Date.now()-payload.eventTime)>600000)return denied;
     const text=payload.text.trim();
+    if(/^解析測試[ \t\u3000]+/.test(text)){
+      const u=lb2Actor_(uid),content=text.replace(/^解析測試[ \t\u3000]+/,'');
+      lb2Require_(u,['admin','teacher','leader']);
+      const r=lb2Natural_(u,uid,content,true);
+      return lb2Result_('00 LINE 聊天後端版本：2026.12.29-r7\n'+(r?r.message:'未找到可操作的姓名或格式。請核對正式名單與組別。')+'\n此功能不會寫入資料。');
+    }
+    if(['LINE版本','系統版本','LINE 版本'].includes(text)){
+      const u=lb2Actor_(uid);
+      return lb2Result_('00 LINE 聊天後端版本：2026.12.29-r7\n目前帳號：'+u.group+' '+u.name+'\n權限：'+u.roles.map(r=>LB2_ROLES_[r]).join('、')+'\n正式寫入：'+(lb2Writes_(uid)?'已開啟':'未開啟'));
+    }
     const match=/^(確認|取消) ([a-f0-9]{32})$/.exec(text);
     if(match)return v2WithLock(()=>lb2Confirm_(lb2Actor_(uid),uid,match[2],match[1]==='取消'));
     if(/^(?:【\s*批次加分\s*】|批次加分)[ \t]*(?:\r\n|\n|\r|$)/.test(text))
