@@ -33,11 +33,11 @@ function cardButton(label,action,{primary=false,neutral=false}={}){
     paddingAll:"14px",cornerRadius:"12px",backgroundColor:primary?GREEN:neutral?"#EEF1EF":"#E6F2E9",
     action,contents:[{type:"text",text:label,weight:"bold",size:"lg",color:primary?"#FFFFFF":neutral?"#35463D":GREEN,align:"center",wrap:true}]};
 }
-function isConfirm(b){return /^(?:(?:00|17)｜)?確認 [a-f0-9]{32}$/.test(b.text)}
+function isConfirm(b){return /^(?:(?:00|17)｜)?(?:確認|確認作業) [a-f0-9]{32}$/.test(b.text)}
 function isNavigation(b){return /^(?:(?:00|17)｜)?選單$/.test(b.text)||/^(?:(?:00|17)｜)?取消 [a-f0-9]{32}$/.test(b.text)||["上一頁","下一頁","其他組別","返回上一步","取消","切換系統"].includes(b.label)}
 function singleRow(b){return isConfirm(b)||isNavigation(b)||b.label.length>7;}
 function result(message,buttons=[],url="",platform="00",switchable=false){
-  const safe=buttons.filter(b=>b&&typeof b.label==="string"&&typeof b.text==="string"&&b.label.length>0&&b.label.length<=20&&b.text.length>0&&b.text.length<=(switchable?297:300)).slice(0,12).map(b=>({...b,text:switchable?platform+"｜"+b.text:b.text}));
+  const safe=buttons.filter(b=>b&&typeof b.label==="string"&&typeof b.text==="string"&&b.label.length>0&&b.label.length<=20&&b.text.length>0&&b.text.length<=(switchable?297:300)).slice(0,13).map(b=>({...b,text:switchable?platform+"｜"+b.text:b.text}));
   if(switchable)safe.push({label:"切換系統",text:"切換系統"});
   if(!safe.some(b=>b.text==="選單"||b.text===platform+"｜選單"))safe.push({label:"返回選單",text:switchable?platform+"｜選單":"選單"});
   const actual=((switchable?"目前系統："+PLATFORMS[platform].name+"\n":"")+String(message)).slice(0,4800)||"請選擇功能。";
@@ -79,24 +79,61 @@ async function verifySignature(secret,signature,raw){
     return await crypto.subtle.verify("HMAC",key,bytes,raw);
   }catch{return false;}
 }
+async function bridgeRequest(event,env,text,platform,extra={},timeout=18000){
+  const secret=(platform==="17"?env.LINE_17_BRIDGE_SECRET:env.LINE_BOT_BRIDGE_SECRET)||"";
+  if(!/^[a-f0-9]{64}$/.test(secret))throw Error("not configured");
+  const userId=event.source.userId,timestamp=Date.now();
+  const payload=JSON.stringify({text,eventTime:event.timestamp,...extra});
+  const key=await crypto.subtle.importKey("raw",encoder.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  const mac=await crypto.subtle.sign("HMAC",key,encoder.encode(platform+"|lineBotCommand|"+timestamp+"|"+userId+"|"+payload));
+  const signature=Array.from(new Uint8Array(mac),b=>b.toString(16).padStart(2,"0")).join("");
+  const response=await fetch(PLATFORMS[platform].gs,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"lineBotCommand",userId,timestamp,signature,payload}),signal:AbortSignal.timeout(timeout)});
+  if(!response.ok)throw Error("http");
+  const r=await response.json();
+  if(r.success!==true)throw Error("command");
+  return r;
+}
+function renderResponse(r,platform,switchable){
+  if(r.silent===true)return null;
+  if(typeof r.message!=="string"||!Array.isArray(r.buttons))throw Error("command format");
+  return result(r.message,r.buttons,r.url,platform,switchable);
+}
 async function commandReply(event,env,text,platform="00",switchable=false){
   const secret=(platform==="17"?env.LINE_17_BRIDGE_SECRET:env.LINE_BOT_BRIDGE_SECRET)||"";
   if(!/^[a-f0-9]{64}$/.test(secret))return result("正式帳號驗證尚未設定。",[],"",platform,switchable);
-  const userId=event.source.userId,timestamp=Date.now();
-  const payload=JSON.stringify({text,eventTime:event.timestamp});
+  try{return renderResponse(await bridgeRequest(event,env,text,platform),platform,switchable);}
+  catch{return result(/^(確認|確認作業) /.test(text)?"本次操作結果尚未確認，請先查詢正式網站，勿重複送出。":"暫時無法完成操作，請稍後再試。",[],"",platform,switchable);}
+}
+const HW_MAX_BYTES=5*1024*1024;
+async function mediaReply(event,env,platform,switchable){
+  const say=m=>result(m,[],"",platform,switchable);
+  const msg=event.message;
+  if(!/^\d{1,40}$/.test(msg.id||""))return say("附件編號無效。");
+  let uploading=false;
   try{
-    const key=await crypto.subtle.importKey("raw",encoder.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
-    const mac=await crypto.subtle.sign("HMAC",key,encoder.encode(platform+"|lineBotCommand|"+timestamp+"|"+userId+"|"+payload));
-    const signature=Array.from(new Uint8Array(mac),b=>b.toString(16).padStart(2,"0")).join("");
-    const response=await fetch(PLATFORMS[platform].gs,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"lineBotCommand",userId,timestamp,signature,payload}),signal:AbortSignal.timeout(18000)});
-    if(!response.ok)throw Error("http");
-    const r=await response.json();
-    if(r.success===true&&r.silent===true)return null;
-    if(r.success!==true||typeof r.message!=="string"||!Array.isArray(r.buttons))throw Error("command");
-    return result(r.message,r.buttons,r.url,platform,switchable);
-  }catch{
-    return result(/^確認 /.test(text)?"本次操作結果尚未確認，請先查詢正式網站，勿重複送出。":"暫時無法完成操作，請稍後再試。",[],"",platform,switchable);
-  }
+    const pre=await bridgeRequest(event,env,"__HW_MEDIA_CHECK__",platform,{},7000);
+    if(!pre.uploadAllowed)return renderResponse(pre,platform,switchable);
+    if(!/^[a-f0-9]{32}$/.test(pre.draftId||""))throw Error("invalid draft");
+    if(Number(msg.fileSize||0)>HW_MAX_BYTES)return say("單一檔案上限 5 MB；請縮小檔案後再傳送。");
+    const r=await fetch("https://api-data.line.me/v2/bot/message/"+msg.id+"/content",{headers:{Authorization:"Bearer "+env.LINE_CHANNEL_ACCESS_TOKEN},signal:AbortSignal.timeout(7000)});
+    if(!r.ok||!r.body)throw Error("media unavailable");
+    if(Number(r.headers.get("content-length")||0)>HW_MAX_BYTES){await r.body.cancel();return say("單一檔案上限 5 MB。");}
+    const reader=r.body.getReader(),chunks=[];let total=0;
+    for(;;){
+      const {done,value}=await reader.read();if(done)break;
+      total+=value.byteLength;if(total>HW_MAX_BYTES){await reader.cancel();return say("單一檔案上限 5 MB。");}
+      chunks.push(value);
+    }
+    if(!total)return say("附件內容為空，請重新傳送。");
+    const bytes=new Uint8Array(total);let offset=0;for(const c of chunks){bytes.set(c,offset);offset+=c.byteLength;}
+    let binary="";for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+    const mime=(r.headers.get("content-type")||"application/octet-stream").split(";")[0].trim();
+    const name=msg.type==="file"?String(msg.fileName||"LINE_"+msg.id).slice(0,180):"LINE_"+msg.id+(mime==="image/png"?".png":mime==="image/webp"?".webp":".jpg");
+    if(await activePlatform(event,env)!==platform)return say("使用中的平台已切換，本次附件未上傳。");
+    uploading=true;
+    const out=await bridgeRequest(event,env,"__HW_MEDIA__",platform,{media:{draftId:pre.draftId,messageId:msg.id,name,mime,data:btoa(binary)}},12000);
+    return renderResponse(out,platform,switchable);
+  }catch{return say(uploading?"附件處理結果尚未確認，請輸入「交作業」核對，勿重複傳送。":"附件暫時無法讀取，未送往作業後端。");}
 }
 async function handleEvent(event,env){
   if(event?.source?.type!=="user"||(!ID.test(event.source.userId||"")||(event.source.userId!==env.LINE_TEST_USER_ID&&env.LINE_BOT_PUBLIC_ENABLED!=="true"&&!can17(event,env)))||event.mode==="standby"||typeof event.replyToken!=="string"||!event.replyToken||!Number.isSafeInteger(event.timestamp))return;
@@ -111,6 +148,8 @@ async function handleEvent(event,env){
     if(event.type==="follow"){reply=await commandReply(event,env,"選單",platform,switchable);}
     else if(event.type==="message"&&event.message?.type==="location"){
       reply=result("LINE 位置可手動選擇，不作為正式簽到憑證。請點選簽到，沿用網站 GPS 驗證。",[{label:"簽到",text:"簽到"}],"",platform,switchable);
+    }else if(event.type==="message"&&["image","file"].includes(event.message?.type)){
+      reply=await mediaReply(event,env,platform,switchable);
     }else if(event.type==="message"&&event.message?.type==="text"){
       let text=event.message.text.trim();
       if(Object.prototype.hasOwnProperty.call(TEST_ALIASES,text))text=TEST_ALIASES[text];
@@ -155,7 +194,7 @@ export default {
   async fetch(request,env,ctx){
     const path=new URL(request.url).pathname;
     const response=(text,status=200)=>new Response(text,{status,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
-    if(request.method==="GET"&&path==="/")return response("Chung Hua LINE multi-platform 00/17 public r2");
+    if(request.method==="GET"&&path==="/")return response("Chung Hua LINE multi-platform 00/17 homework pilot r1");
     if(path!=="/webhook")return response("Not found",404);
     if(request.method!=="POST")return response("Method not allowed",405);
     if(!env.LINE_CHANNEL_SECRET||!env.LINE_CHANNEL_ACCESS_TOKEN||!ID.test(env.LINE_TEST_USER_ID||""))return response("Not configured",503);
@@ -177,3 +216,4 @@ export default {
     return response("OK");
   }
 };
+
