@@ -72,6 +72,7 @@ async function commandReply(event,env,text){
     const response=await fetch(GS,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"lineBotCommand",userId,timestamp,signature,payload}),signal:AbortSignal.timeout(18000)});
     if(!response.ok)throw Error("http");
     const r=await response.json();
+    if(r.success===true&&r.silent===true)return null;
     if(r.success!==true||typeof r.message!=="string"||!Array.isArray(r.buttons))throw Error("command");
     return result(r.message,r.buttons,r.url);
   }catch{
@@ -87,10 +88,12 @@ async function handleEvent(event,env){
   }else if(event.type==="message"&&event.message?.type==="text"){
     let text=event.message.text.trim();
     if(Object.prototype.hasOwnProperty.call(TEST_ALIASES,text))text=TEST_ALIASES[text];
-    if(!COMMANDS.has(text.split(/[|｜]/)[0].trim())&&!/^(確認|取消) [a-f0-9]{32}$/.test(text))return;
+    // Free text is interpreted only by GS when a verified per-user draft is active.
+    if(!text)return;
     if(text.length>3000)reply=result("訊息太長，請縮短後重試。");
     else reply=await commandReply(event,env,text);
   }else return;
+  if(!reply)return;
   try{
     const res=await fetch("https://api.line.me/v2/bot/message/reply",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+env.LINE_CHANNEL_ACCESS_TOKEN},body:JSON.stringify({replyToken:event.replyToken,messages:reply.messages})});
     if(res.status===400){
@@ -104,7 +107,7 @@ export default {
   async fetch(request,env,ctx){
     const path=new URL(request.url).pathname;
     const response=(text,status=200)=>new Response(text,{status,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
-    if(request.method==="GET"&&path==="/")return response("Chung Hua 00 LINE bot v2.2");
+    if(request.method==="GET"&&path==="/")return response("Chung Hua 00 LINE bot v2.3");
     if(path!=="/webhook")return response("Not found",404);
     if(request.method!=="POST")return response("Method not allowed",405);
     if(!env.LINE_CHANNEL_SECRET||!env.LINE_CHANNEL_ACCESS_TOKEN||!ID.test(env.LINE_TEST_USER_ID||""))return response("Not configured",503);
