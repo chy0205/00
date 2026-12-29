@@ -1,73 +1,37 @@
 # 00／十七期 LINE 作業管理試點
 
-本分支包含前版交作業功能、作業管理、網站顯示開放狀態、網站設定版本檢查。兩個平台各用自己的 HomeworkSettings／作業工作表與 Drive。正式網站、Cloudflare 和試算表尚未被部署或變動。
+本分支包含前版交作業功能及 LINE 作業管理。保留原本 HTML，無需更新網站頁面。截止及停止繳交由 GS 後端檢查。兩個平台各用自己的 HomeworkSettings／作業工作表與 Drive。正式網站、Cloudflare 和試算表尚未被部署或變動。
 
 ## 先做 00（十七期之後同樣處理）
 
-1. 備份目前 Apps Script 與網站 index.html。
+1. 備份目前 Apps Script。
 2. 00：本分支 line-bot/GS_identity.gs 完整覆蓋原 LINE 介接檔。17：其 repo 同分支 line-bot/GS_identity_17.gs。
 3. 在既有 GS_V2.gs 依下方逐項修改，**不要把整個 GS_V2 替換成舊版**。保留原有 lineBotCommand_ 分流。兩平台的改法相同。
 4. 管理部署 → 編輯原部署 → 新版本 → 部署，網址不變。
-5. 將本分支 index.html 更新到正式網站的部署來源（通常是 main；只合併此檔案，不覆蓋其他近期更新）。正式網站管理員須刷新後再編輯設定，否則舊頁面缺少版本憑證，儲存會安全拒絕。
+5. **不必更新 HTML／index.html，也不必重新發布網站。**
 6. Cloudflare 的 chonghua-00-line-pilot：使用 00 本分支 line-bot/worker-multi.js 完整替換原 worker 程式，再部署。所有原本密鑰等設定、D1 LINE_ROUTES、LINE webhook 均保留。
 7. Apps Script：確認 enableLineHomeworkPilot 已執行，再執行 enableLineHomeworkManagementPilot。若僅測 00，先只在 00 執行。LINE_HOMEWORK_PUBLIC_ENABLED 未開啟時僅指定測試帳號可使用；若之前已經開啟公開作業，管理功能也會向符合權限者顯示，可先執行 disableLineHomeworkPublic 作為小範圍測試（會暫停一般用戶的 LINE 交作業）。
-8. LINE 輸入 LINE版本（00-homework-manage-r1／17-homework-manage-r1），再輸入 設定作業。如果原 LINE_BOT_WRITE_ENABLED 是 true，確認會直接寫正式設定，請先用可識別的測試主題。未開寫入者只預覽。
+8. LINE 輸入 LINE版本（00-homework-manage-r2／17-homework-manage-r2），再輸入 設定作業。如果原 LINE_BOT_WRITE_ENABLED 是 true，確認會直接寫正式設定，請先用可識別的測試主題。未開寫入者只預覽。
 
 ## GS_V2.gs 同步掛鉤（兩平台相同）
 
-### 1. 搜尋原有的 updateHomeworkSettings case
+### 1. handleUpdateHomeworkSettings 內加入檢查
 
-原本：
-```js
-case 'updateHomeworkSettings': return JSONResponse(handleUpdateHomeworkSettings(params.config));
-```
-換成：
-```js
-case 'updateHomeworkSettings': return JSONResponse(handleUpdateHomeworkSettings(params.config, params.homeworkRevision));
-```
+保留原本函式宣告。在同一函式內找到：
 
-### 2. 僅在 getHomeworkConfig() 裡修改兩個 return
-
-原本：
-```js
-if (cached) return { success: true, data: cached };
-```
-換成：
-```js
-if (cached) return lbhwaWebResponse_(cached);
-```
-
-原本：
-```js
-return { success: true, data: config };
-```
-換成：
-```js
-return lbhwaWebResponse_(config);
-```
-不要修改其他功能的同名 return。
-
-### 3. handleUpdateHomeworkSettings 宣告與檢查
-
-原本：
-```js
-function handleUpdateHomeworkSettings(configStr) {
-```
-換成：
-```js
-function handleUpdateHomeworkSettings(configStr, homeworkRevision) {
-```
-同一函式內找到：
 ```js
 const configs = JSON.parse(configStr);
 ```
-下方加入：
-```js
-lbhwaWebSettingsGuard_(configs, homeworkRevision);
-```
-必須在 sheet.clear() 之前。
 
-### 4. handleSubmitHomework 的第一行
+下方加入：
+
+```js
+lbhwaWebSettingsGuard_(configs);
+```
+
+必須在 sheet.clear() 之前。若已依前版加入 `lbhwaWebSettingsGuard_(configs, homeworkRevision)`，亦可保留，不必重複加入。原本 HTML 不傳 revision，後端允許舊版儲存格式。
+
+### 2. handleSubmitHomework 的第一行
 
 ```js
 function handleSubmitHomework(data) {
@@ -75,7 +39,7 @@ function handleSubmitHomework(data) {
   // 原本其他程式全部保留
 ```
 
-### 5. 檔案最下方新增標記（完成以上掛鉤才加）
+### 3. 檔案最下方新增標記（完成以上掛鉤才加）
 
 ```js
 function homeworkAvailabilityHookVersion_(){return 1;}
@@ -123,11 +87,11 @@ function homeworkAvailabilityHookVersion_(){return 1;}
 
 ## 注意
 - 管理員、老師可修改；組長限本組名單，組員僅本人。名單以既有名冊計算，排除組名等於姓名的團體加分用列；只列各人最新繳交時間，不改既有作業資料。所有修改先預覽確認，設定快取 3 分鐘。
-- LINE 設定支援純文字題目及選項，原有圖片題保留；圖片題新增或調整先用網站作業設定。截止／停止設定放在各平台 Script Properties，網站讀取並顯示同一狀態。已由 LINE 管理的作業不允許網站刪除或更名，使用停止繳交保留歷史。
-- 啟用管理時舊網站編輯頁會需要重新整理至新版，否則不允許儲存。網站可照常繳交（後端檢查狀態）。
+- LINE 設定支援純文字題目及選項，原有圖片題保留；圖片題新增或調整先用網站作業設定。截止／停止設定放在各平台 Script Properties，原網站不增加截止或停止標示，若使用者選到已關閉的作業，後端會拒絕繳交。已由 LINE 管理的作業不允許網站刪除或更名，使用停止繳交保留歷史。
+- 原 HTML 不包含版本憑證，網站能照常編輯既有作業；若舊畫面漏掉 LINE 管理的主題，後端會拒絕整批儲存以防誤刪。對既有同名作業的不同內容，無法辨別舊頁面與有意修改，因此同時管理前需刷新網站，避免以舊設定覆蓋。網站可照常繳交（後端檢查狀態）。
 - 既有附件限制 5 MB，取消草稿不會刪除已上傳 Drive 檔案。尚未做正式資料或多人壓測。
 - disableLineHomeworkManagement 可關閉 LINE 作業管理選單，先前截止與停止仍會生效。原 LINE 作業功能可獨立關閉。
 - 回復舊版前先確認是否應解除既有截止/停止（舊版後端不會檢查），不要直接覆蓋正式資料。原 line-homework-pilot 分支仍保留。
 
 ## 測試
-兩平台 mock 驗證：角色權限、預覽／重放、新增／修改／複製／加題、關閉／重新開放、截止拒絕、名單分組、網站舊設定拒絕、既有加分與作業功能、Worker 簽章／分流、網站 JS 語法。尚未部署到正式服務。
+兩平台 mock 驗證：角色權限、預覽／重放、新增／修改／複製／加題、關閉／重新開放、截止拒絕、名單分組、原 HTML 無版本憑證仍可儲存、遺漏 LINE 主題拒絕、明確傳入舊版本拒絕；既有加分與作業功能與 Worker 分流已於上一版通過模擬測試。尚未部署到正式服務。
