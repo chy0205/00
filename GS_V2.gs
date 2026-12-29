@@ -1129,7 +1129,9 @@ function v2WithLock(fn) {
   try {return fn();} finally {lock.releaseLock();}
 }
 function v2SignIn(p,user) {
-  return v2WithLock(()=>{
+  return v2WithLock(()=>v2SignInLocked_(p,user));
+}
+function v2SignInLocked_(p,user) {
     const group=String(p.group||user.group).trim(),name=String(p.name||user.name).trim();
     const manual=Object.prototype.hasOwnProperty.call(p,'leaveType');
     const proxy=manual||attendanceKey_(group,name)!==attendanceKey_(user.group,user.name);
@@ -1165,7 +1167,6 @@ function v2SignIn(p,user) {
     const result=legacyHandleSignIn({group,name,leaveType:status,reason:attendanceText_(reason),admin:user.name});
     SpreadsheetApp.flush();
     return {...result,updated:false};
-  });
 }
 // V3.2 使用者管理：僅管理員可透過已驗證的工作階段操作。
 // 只回傳公開管理欄位，永不回傳密碼或雜湊。
@@ -1559,6 +1560,8 @@ function quizRepairPending() {
 function v2Post(e) {
   try {
     const p=JSON.parse(e.postData.contents||'{}'),action=String(p.action||'');
+    if(action==='lineBotIdentity') return JSONResponse(lineBotIdentity_(p));
+    if(action==='lineBotCommand') return JSONResponse(lineBotCommand_(p));
     if(action==='read') return v2Get({parameter:{...p.params,token:p.token}});
     if(action==='login') return JSONResponse(v2Login(p));
     if(action==='register') return JSONResponse(v2Register(p));
