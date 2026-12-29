@@ -120,7 +120,7 @@ function lb2Users_(){
 }
 function lb2Menu_(u){
   const labels=['我的帳號','出席狀態','簽到','最新公告','考試狀態'];
-  if(lb2IsStaff_(u))labels.push('組員名單','請假','修改出席','加分');
+  if(lb2IsStaff_(u))labels.push('組員名單','請假','修改出席','加分','批次加分');
   if(u.roles.some(r=>['admin','teacher'].includes(r)))labels.push('發布公告','設定考試');
   return lb2Result_('崇華整合管理系統｜00\n'+u.group+' '+u.name+'｜'+u.roles.map(r=>LB2_ROLES_[r]).join('、')+'\n請選擇功能。',labels.map(s=>lb2Button_(s,s)));
 }
@@ -142,6 +142,31 @@ function lb2BonusSheet_(){
 function lb2Plan_(u,parts){
   const [cmd,...args]=parts;
   let plan={kind:cmd,date:lb2Date_()};
+  if(cmd==='批次加分'){
+    lb2Require_(u,['admin','teacher','leader']);
+    if(args.length!==1||!Array.isArray(args[0])||!args[0].length||args[0].length>10)lb2Fail_('批次加分每次限 1–10 筆。');
+    const seen=new Set(),items=[];
+    for(const [i,part] of args[0].entries()){
+      let item;
+      try{
+        const [g,n,points,reason]=part,t=lb2Target_(u,g,n);
+        if(!/^\d+$/.test(points)||!Number.isSafeInteger(+points)||+points<1)lb2Fail_('加分須為有效的正整數。');
+        if(!reason)lb2Fail_('請填寫加分原因。');
+        item={...t,points:+points,reason:lb2OwnText_(reason,300,'加分原因')};
+      }
+      catch(e){if(e&&e.lb2Safe)lb2Fail_('第 '+(i+1)+' 筆：'+e.message);throw e;}
+      const key=JSON.stringify([item.group,item.name,item.points,item.reason]);
+      if(seen.has(key))lb2Fail_('第 '+(i+1)+' 筆與前面資料完全相同，請核對後重送，避免重複加分。');
+      seen.add(key);
+      items.push({group:item.group,name:item.name,points:item.points,reason:item.reason});
+    }
+    plan.items=items;plan.bonusSheet=lb2BonusSheet_();
+    const total=items.reduce((sum,x)=>sum+x.points,0);
+    if(!Number.isSafeInteger(total))lb2Fail_('加分合計超出有效範圍。');
+    plan.summary='批次加分：共 '+items.length+' 筆，合計 +'+total+' 分\n'+items.map((x,i)=>(i+1)+'. '+x.group+' '+x.name+'：+'+x.points+' 分\n原因：'+x.reason).join('\n────────\n')+'\n加分頁：'+(plan.bonusSheet||'尚無加分頁，將依原系統建立');
+    if(plan.summary.length>4400)lb2Fail_('本次回報內容過長，請分成較小批次，以便完整核對。');
+    return plan;
+  }
   if(['請假','修改出席','加分'].includes(cmd)){
     lb2Require_(u,['admin','teacher','leader']);
     if(args.length!==3&&args.length!==4)lb2Fail_('輸入格式有誤，請重新點選功能。');
@@ -201,7 +226,7 @@ function lb2Preview_(u,uid,parts){
   const plan=lb2Plan_(u,parts),token=Utilities.getUuid().replace(/-/g,'');
   CacheService.getScriptCache().remove(lb2GuideKey_(uid));
   CacheService.getScriptCache().put(lb2PendingKey_(uid),JSON.stringify({plan,token,at:Date.now(),binding:u.bindingId,actor:[u.group,u.name],parts,writeEnabled:lb2Writes_(uid)}),180);
-  return lb2Result_((lb2Writes_(uid)?'請確認送出（將寫入正式資料）':'預覽測試（目前不會寫入正式資料）')+'\n'+plan.summary+(plan.kind==='加分'?'\n可直接輸入新分數修正。':(['請假','修改出席'].includes(plan.kind)?'\n可直接輸入新狀態修正。':''))+'\n3 分鐘內確認或取消。',[lb2Button_('確認送出','確認 '+token),lb2Button_('取消','取消 '+token)]);
+  return lb2Result_((lb2Writes_(uid)?'請確認送出（將寫入正式資料）':'預覽測試（目前不會寫入正式資料）')+'\n'+plan.summary+(plan.kind==='批次加分'?'\n可輸入「第2筆 50」修正指定分數，或重貼完整批次。':plan.kind==='加分'?'\n可直接輸入新分數修正。':(['請假','修改出席'].includes(plan.kind)?'\n可直接輸入新狀態修正。':''))+'\n3 分鐘內確認或取消。',[lb2Button_('確認送出','確認 '+token),lb2Button_('取消','取消 '+token)]);
 }
 function lb2ReceiptSheet_(){
   const ss=lb2SS_(),heads=['操作編號','時間','操作人組別','操作人','功能','摘要','結果'];
@@ -216,6 +241,7 @@ function lb2Apply_(u,plan){
     if(!plan.keepReason)p.reason=plan.reason;
     return v2SignInLocked_(p,u);
   }
+  if(plan.kind==='批次加分')return lb2ApplyBatchBonus_(u,plan);
   if(plan.kind==='加分')return handleAddBonusPoints({group:plan.group,name:plan.name,points:plan.points,reason:attendanceText_(plan.reason),admin:u.name});
   if(plan.kind==='發布公告')return updateAnnouncement({title:attendanceText_(plan.title),content:attendanceText_(plan.content),link:'[]',visible:'Y'});
   if(['立即開考','考試時間','關閉考試'].includes(plan.kind)){
@@ -256,7 +282,7 @@ function lb2Confirm_(u,uid,token,cancel){
     SpreadsheetApp.flush();
     sh.getRange(row,7).setValue('成功');
     SpreadsheetApp.flush();
-    return lb2Result_('已同步正式系統。\n'+fresh.summary+(r.unchanged?'\n出席狀態與備註未變更。':''));
+    return lb2Result_('已同步正式系統。\n'+fresh.summary+(r.unchanged?'\n出席狀態與備註未變更。':'')+(r.logWarning?'\n加分已寫入，但個別 Log 紀錄未確認；請以 LINE操作紀錄核對。':''));
   }catch(e){
     try{sh.getRange(row,7).setValue('待人工核對');SpreadsheetApp.flush();}catch(_){}
     return lb2Result_('操作結果尚未確認，請先從正式網站或 LINE操作紀錄 查核，勿重複送出。');
@@ -379,8 +405,68 @@ function lb2Natural_(u,uid,text){
 }
 // Explicit multiline report forms take priority over an unfinished guided operation.
 // Keep the existing bonus reason column; optional notes are appended on a new line.
-function lb2BonusReport_(u,uid,text){
+// Reuse the original six-column bonus layout. All rows are validated before this single range write.
+function lb2AppendRows_(sheet,rows){
+  const first=sheet.getLastRow()+1,end=first+rows.length-1;
+  if(end>sheet.getMaxRows())sheet.insertRowsAfter(sheet.getMaxRows(),end-sheet.getMaxRows());
+  sheet.getRange(first,1,rows.length,rows[0].length).setValues(rows);
+}
+function lb2ApplyBatchBonus_(u,plan){
+  const ss=lb2SS_();
+  let name=lb2BonusSheet_();
+  if(name!==plan.bonusSheet)lb2Fail_('加分頁已變更，請重新預覽。');
+  if(!name){
+    const created=handleCreateBonusSheet(u.name);
+    if(!created||!created.success)throw Error('bonus sheet creation failed');
+    name=created.sheetName;
+  }
+  const sheet=ss.getSheetByName(name),heads=['時間','組別','姓名','加分分值','原因','操作人'];
+  if(!sheet||sheet.getLastRow()<1||JSON.stringify(sheet.getRange(1,1,1,6).getValues()[0])!==JSON.stringify(heads))throw Error('bonus headers mismatch');
+  const now=new Date(),safe=attendanceText_;
+  lb2AppendRows_(sheet,plan.items.map(x=>[now,safe(x.group),safe(x.name),x.points,safe(x.reason),safe(u.name)]));
+  SpreadsheetApp.flush();
+  // Bonus rows and audit journal are separate Sheets operations. Never retry a possibly committed batch.
+  let logWarning=false;
+  try{
+    const log=ss.getSheetByName('Log')||ss.insertSheet('Log');
+    if(log.getLastRow()===0){
+      log.appendRow(['時間','操作人員 (Operator)','目標使用者','組別','操作項目','詳細內容']);
+      log.getRange(1,1,1,6).setBackground('#f1f5f9').setFontWeight('bold');
+    }
+    lb2AppendRows_(log,plan.items.map(x=>[now,safe(u.name),safe(x.name),safe(x.group),'加分','分數: '+x.points+', 原因: '+x.reason]));
+    SpreadsheetApp.flush();
+  }catch(e){logWarning=true;}
+  return {success:true,logWarning};
+}
+function lb2BonusPointsText_(text){
+  return String(text).trim().replace(/[０-９]/g,c=>String(c.charCodeAt(0)-65296)).replace(/\s*分$/,'').replace(/^[+＋]\s*/,'');
+}
+function lb2BatchHelp_(){
+  return lb2Result_('一次最多 10 筆，貼上以下格式（每行一筆）：\n【批次加分】\n第五組｜廖琴｜125｜讀經打卡｜11/23～12/17\n第五組｜第五組｜50｜團體表現優良\n\n也可以先指定共同組別：\n【批次加分】\n組別：第五組\n廖琴｜125｜讀經打卡\n第五組｜50｜團體表現優良\n\n備註可省略；確認前可輸入「第2筆 50」修改指定分數。');
+}
+function lb2BatchReport_(u,uid,text){
   lb2Require_(u,['admin','teacher','leader']);
+  const lines=text.split(/\r\n|\n|\r/);lines.shift();
+  const remaining=lines.join('\n').trim();
+  if(/^(?:【\s*加分回報\s*】|加分回報)[ \t]*(?:\n|$)/.test(remaining))return lb2BonusReport_(u,uid,remaining);
+  const items=[];
+  let group='';
+  for(const raw of lines){
+    const line=raw.trim();
+    if(!line)continue;
+    const m=/^組別\s*[:：]\s*(.+)$/.exec(line);
+    if(m&&!items.length&&!group){group=m[1].trim();continue;}
+    const fields=line.split(/[|｜]/).map(x=>x.trim());
+    if(fields.length<(group?3:4)||fields.length>(group?4:5))lb2Fail_('第 '+(items.length+1)+' 筆格式不符。請用「組別｜姓名｜分數｜原因｜備註」，備註可省略。');
+    const [g,n,p,r,note]=group?[group,...fields]:fields;
+    if(!g||!n||!p||!r)lb2Fail_('第 '+(items.length+1)+' 筆缺少組別、姓名、分數或原因。');
+    items.push([g,n,lb2BonusPointsText_(p),r+(note?'\n備註：'+note:'')]);
+    if(items.length>10)lb2Fail_('每次最多 10 筆，請拆成不同批次。');
+  }
+  if(!items.length){const c=CacheService.getScriptCache();c.remove(lb2GuideKey_(uid));c.remove(lb2PendingKey_(uid));return lb2BatchHelp_();}
+  return lb2Preview_(u,uid,['批次加分',items]);
+}
+function lb2BonusReportParts_(text){
   const lines=text.split(/\r\n|\n|\r/);
   lines.shift();
   const fields=Object.create(null);
@@ -404,7 +490,22 @@ function lb2BonusReport_(u,uid,text){
   }
   const points=fields['分數'].trim().replace(/[０-９]/g,c=>String(c.charCodeAt(0)-65296)).replace(/\s*分$/,'').replace(/^[+＋]\s*/,'');
   const reason=fields['原因'].trim()+(fields['備註']&&fields['備註'].trim()?'\n備註：'+fields['備註'].trim():'');
-  return lb2Preview_(u,uid,['加分',fields['組別'].trim(),fields['姓名'].trim(),points,reason]);
+  return [fields['組別'].trim(),fields['姓名'].trim(),points,reason];
+}
+function lb2BonusReport_(u,uid,text){
+  lb2Require_(u,['admin','teacher','leader']);
+  const lines=text.split(/\r\n|\n|\r/),blocks=[];
+  for(const line of lines){
+    if(/^(?:【\s*加分回報\s*】|加分回報)$/.test(line.trim()))blocks.push([]);
+    if(!blocks.length)lb2Fail_('請以【加分回報】開頭。');
+    blocks[blocks.length-1].push(line);
+  }
+  if(blocks.length>10)lb2Fail_('每次最多 10 筆，請拆成不同批次。');
+  const parts=blocks.map((b,i)=>{
+    try{return lb2BonusReportParts_(b.join('\n'));}
+    catch(e){if(e&&e.lb2Safe&&blocks.length>1)lb2Fail_('第 '+(i+1)+' 筆：'+e.message);throw e;}
+  });
+  return lb2Preview_(u,uid,parts.length===1?['加分',...parts[0]]:['批次加分',parts]);
 }
 function lb2FreeText_(uid,text){
   const c=CacheService.getScriptCache(),raw=c.get(lb2GuideKey_(uid)),pending=c.get(lb2PendingKey_(uid));
@@ -430,6 +531,15 @@ function lb2FreeText_(uid,text){
   }
   const p=JSON.parse(pending);
   if(p.binding!==u.bindingId||JSON.stringify(p.actor)!==JSON.stringify([u.group,u.name])||Date.now()-p.at>180000)lb2Fail_('確認已失效，請重新操作。');
+  if(p.plan.kind==='批次加分'){
+    if(p.writeEnabled!==lb2Writes_(uid)){c.remove(lb2PendingKey_(uid));lb2Fail_('寫入模式已變更，請重新操作。');}
+    const m=/^第\s*(\d+)\s*筆\s*[:：]?\s*([+＋]?\s*\d+\s*分?)$/.exec(normalized);
+    if(!m)return lb2Result_('批次尚未送出。請用「第2筆 50」修正指定分數，或重貼整批資料。', [lb2Button_('確認送出','確認 '+p.token),lb2Button_('取消','取消 '+p.token)]);
+    const i=+m[1]-1,items=p.parts[1].map(x=>x.slice());
+    if(!items[i])lb2Fail_('找不到指定筆數，請核對編號。');
+    items[i][2]=lb2BonusPointsText_(m[2]);
+    return lb2Preview_(u,uid,['批次加分',items]);
+  }
   if(!['加分','請假','修改出席'].includes(p.plan.kind))return {success:true,silent:true};
   if(p.writeEnabled!==lb2Writes_(uid)){c.remove(lb2PendingKey_(uid));lb2Fail_('寫入模式已變更，請重新操作。');}
   if(!valid(p.plan.kind,normalized))return lb2Result_('尚未送出。請使用原確認按鈕，或輸入新的'+(p.plan.kind==='加分'?'分數':'出席狀態')+'。');
@@ -489,6 +599,8 @@ function lineBotCommand_(p){
     const text=payload.text.trim();
     const match=/^(確認|取消) ([a-f0-9]{32})$/.exec(text);
     if(match)return v2WithLock(()=>lb2Confirm_(lb2Actor_(uid),uid,match[2],match[1]==='取消'));
+    if(/^(?:【\s*批次加分\s*】|批次加分)[ \t]*(?:\r\n|\n|\r|$)/.test(text))
+      return v2WithLock(()=>lb2BatchReport_(lb2Actor_(uid),uid,text));
     if(/^(?:【\s*加分回報\s*】|加分回報)[ \t]*(?:\r\n|\n|\r|$)/.test(text))
       return v2WithLock(()=>lb2BonusReport_(lb2Actor_(uid),uid,text));
     const parts=text.split(/[|｜]/).map(v=>v.trim()),cmd=parts[0];
