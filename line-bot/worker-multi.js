@@ -9,18 +9,17 @@ const COMMANDS=new Set(["選單","測試","測試選單","功能","我的帳號"
 const TEST_ALIASES={"測試簽到":"簽到","測試請假":"請假","測試修改出席":"修改出席","測試加分":"加分"};
 const WEBSITE="https://chy0205.github.io/00/";
 const PLATFORMS=Object.freeze({"00":{name:"00 平台",gs:GS,site:WEBSITE},"17":{name:"崇華十七期",gs:"https://script.google.com/macros/s/AKfycbzfMs_aayDbZLM3ZpGHofVkb17WuHXf8easyIdBx1JHd7zioTIlNF0mNuT6OpxzKdBk6g/exec",site:"https://chy0205.github.io/0116-17/"}});
-const pilot=(event,env)=>event.source.userId===env.LINE_TEST_USER_ID&&env.LINE_17_ENABLED==="true";
+const can17=(event,env)=>env.LINE_17_ENABLED==="true"&&(event.source.userId===env.LINE_TEST_USER_ID||env.LINE_17_PUBLIC_ENABLED==="true");
 const routeKey=async uid=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(uid))),b=>b.toString(16).padStart(2,"0")).join("");
 async function activePlatform(event,env){
-  if(!pilot(event,env))return "00";
-  if(!env.LINE_ROUTES)throw Error("route database unavailable");
+  if(!env.LINE_ROUTES){if(env.LINE_17_ENABLED==="true"||env.LINE_17_PUBLIC_ENABLED==="true")throw Error("route database unavailable");return "00";}
   const row=await env.LINE_ROUTES.prepare("SELECT platform FROM line_routes WHERE user_key = ?").bind(await routeKey(event.source.userId)).first();
   if(!row)return "00";
   if(!Object.prototype.hasOwnProperty.call(PLATFORMS,row.platform))throw Error("invalid platform");
   return row.platform;
 }
 async function setPlatform(event,env,platform){
-  if(!pilot(event,env)||!Object.prototype.hasOwnProperty.call(PLATFORMS,platform)||!env.LINE_ROUTES)throw Error("route unavailable");
+  if(!Object.prototype.hasOwnProperty.call(PLATFORMS,platform)||!env.LINE_ROUTES||(platform==="17"&&!can17(event,env)))throw Error("route unavailable");
   await env.LINE_ROUTES.prepare("INSERT INTO line_routes(user_key,platform) VALUES (?,?) ON CONFLICT(user_key) DO UPDATE SET platform=excluded.platform").bind(await routeKey(event.source.userId),platform).run();
 }
 function platformMenu(current){
@@ -100,10 +99,15 @@ async function commandReply(event,env,text,platform="00",switchable=false){
   }
 }
 async function handleEvent(event,env){
-  if(event?.source?.type!=="user"||(!ID.test(event.source.userId||"")||(event.source.userId!==env.LINE_TEST_USER_ID&&env.LINE_BOT_PUBLIC_ENABLED!=="true"))||event.mode==="standby"||typeof event.replyToken!=="string"||!event.replyToken||!Number.isSafeInteger(event.timestamp))return;
-  let reply,platform="00",switchable=pilot(event,env);
+  if(event?.source?.type!=="user"||(!ID.test(event.source.userId||"")||(event.source.userId!==env.LINE_TEST_USER_ID&&env.LINE_BOT_PUBLIC_ENABLED!=="true"&&!can17(event,env)))||event.mode==="standby"||typeof event.replyToken!=="string"||!event.replyToken||!Number.isSafeInteger(event.timestamp))return;
+  let reply,platform="00",switchable=can17(event,env);
   try{
-    if(switchable)platform=await activePlatform(event,env);
+    platform=await activePlatform(event,env);
+    if(platform==="17"&&!switchable){
+      if(event.type==="message"&&event.message?.type==="text"&&event.message.text.trim()==="切換00"){
+        await setPlatform(event,env,"00");platform="00";reply=await commandReply(event,env,"選單","00",false);
+      }else reply=result("十七期目前暫停使用，為避免誤寫，本次指令未送出。請選擇切回 00。",[{label:"切回 00",text:"切換00"}]);
+    }else
     if(event.type==="follow"){reply=await commandReply(event,env,"選單",platform,switchable);}
     else if(event.type==="message"&&event.message?.type==="location"){
       reply=result("LINE 位置可手動選擇，不作為正式簽到憑證。請點選簽到，沿用網站 GPS 驗證。",[{label:"簽到",text:"簽到"}],"",platform,switchable);
@@ -151,7 +155,7 @@ export default {
   async fetch(request,env,ctx){
     const path=new URL(request.url).pathname;
     const response=(text,status=200)=>new Response(text,{status,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
-    if(request.method==="GET"&&path==="/")return response("Chung Hua LINE multi-platform 00/17 pilot r1");
+    if(request.method==="GET"&&path==="/")return response("Chung Hua LINE multi-platform 00/17 public r2");
     if(path!=="/webhook")return response("Not found",404);
     if(request.method!=="POST")return response("Method not allowed",405);
     if(!env.LINE_CHANNEL_SECRET||!env.LINE_CHANNEL_ACCESS_TOKEN||!ID.test(env.LINE_TEST_USER_ID||""))return response("Not configured",503);
