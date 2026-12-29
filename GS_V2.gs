@@ -568,6 +568,7 @@ function handleUpdateHomeworkSettings(configStr) {
   const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
   const sheet = ss.getSheetByName('HomeworkSettings') || ss.insertSheet('HomeworkSettings');
   const configs = JSON.parse(configStr);
+  lbhwaWebSettingsGuard_(configs);
   sheet.clear();
   sheet.appendRow(['作業主題', '最低字數', '題目資料JSON', '是否顯示心得', '允許上傳檔案數']);
   sheet.getRange(1, 1, 1, 5).setBackground('#e0e7ff').setFontWeight('bold');
@@ -580,6 +581,7 @@ function handleUpdateHomeworkSettings(configStr) {
 }
 
 function handleSubmitHomework(data) {
+  lbhwaCheckSubmission_(data);
   const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
   const sheetName = '作業_' + (data.topic || '').toString().trim();
   let sheet = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
@@ -2053,3 +2055,6 @@ function regradeApply_(p,user) {
   req.forEach((_,id)=>results.push({submissionId:id,status:'skipped',message:'未找到唯一相符的正式成績'}));
   return {success:true,results};
 }
+
+// LINE 作業管理：已接上原網站的設定及繳交檢查。
+function homeworkAvailabilityHookVersion_(){return 1;}
