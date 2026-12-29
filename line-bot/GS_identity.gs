@@ -128,7 +128,7 @@ function lb2Help_(u,cmd){
   const own='（本組可省略組別）';
   if(cmd==='請假')return lb2Result_('請假格式：\n請假｜姓名｜事假｜原因\n跨組：請假｜組別｜姓名｜事假｜原因\n假別：公假、事假、病假。'+own,[lb2Button_('組員名單','組員名單')]);
   if(cmd==='修改出席')return lb2Result_('修改出席格式：\n修改出席｜姓名｜正常出席｜原因\n跨組：修改出席｜組別｜姓名｜狀態｜原因\n狀態：'+LB2_STATUS_.join('、')+'。備註輸入「保留」維持原備註。',[lb2Button_('組員名單','組員名單')]);
-  if(cmd==='加分')return lb2Result_('加分格式：\n加分｜姓名｜5｜原因\n跨組：加分｜組別｜姓名｜5｜原因\n分數為正整數（本測試每次 1–100 分）。'+own,[lb2Button_('組員名單','組員名單')]);
+  if(cmd==='加分')return lb2Result_('加分格式：\n加分｜姓名｜5｜原因\n跨組：加分｜組別｜姓名｜5｜原因\n分數為正整數，可直接輸入分數。'+own,[lb2Button_('組員名單','組員名單')]);
   if(cmd==='發布公告')return lb2Result_('發布公告｜標題｜內容\n將新增至網站公告，LINE 不會自動群發。');
   return lb2Result_('立即開考｜60\n（開放 60 分鐘；1–240 分鐘）\n考試時間｜2026-12-29 10:00｜2026-12-29 11:00\n指定類型：考試時間｜論語｜開始｜結束\n關閉考試（隨堂）\n關閉考試｜類型\n以上皆為台灣時間。',[lb2Button_('考試狀態','考試狀態')]);
 }
@@ -149,7 +149,7 @@ function lb2Plan_(u,parts){
     const t=lb2Target_(u,a[0],a[1]);
     plan={...plan,...t};
     if(cmd==='加分'){
-      if(!/^\d{1,3}$/.test(a[2])||+a[2]<1||+a[2]>100)lb2Fail_('本測試加分須為 1–100 的正整數。');
+      if(!/^\d+$/.test(a[2])||!Number.isSafeInteger(+a[2])||+a[2]<1)lb2Fail_('加分須為有效的正整數。');
       plan.points=+a[2];plan.reason=lb2OwnText_(a[3],300,'加分原因');
       if(!plan.reason)lb2Fail_('請填寫加分原因。');
       plan.bonusSheet=lb2BonusSheet_();
@@ -199,8 +199,9 @@ function lb2Writes_(uid){
 }
 function lb2Preview_(u,uid,parts){
   const plan=lb2Plan_(u,parts),token=Utilities.getUuid().replace(/-/g,'');
+  CacheService.getScriptCache().remove(lb2GuideKey_(uid));
   CacheService.getScriptCache().put(lb2PendingKey_(uid),JSON.stringify({plan,token,at:Date.now(),binding:u.bindingId,actor:[u.group,u.name],parts,writeEnabled:lb2Writes_(uid)}),180);
-  return lb2Result_((lb2Writes_(uid)?'請確認送出（將寫入正式資料）':'預覽測試（目前不會寫入正式資料）')+'\n'+plan.summary+'\n3 分鐘內確認或取消。',[lb2Button_('確認送出','確認 '+token),lb2Button_('取消','取消 '+token)]);
+  return lb2Result_((lb2Writes_(uid)?'請確認送出（將寫入正式資料）':'預覽測試（目前不會寫入正式資料）')+'\n'+plan.summary+(plan.kind==='加分'?'\n可直接輸入新分數修正。':(['請假','修改出席'].includes(plan.kind)?'\n可直接輸入新狀態修正。':''))+'\n3 分鐘內確認或取消。',[lb2Button_('確認送出','確認 '+token),lb2Button_('取消','取消 '+token)]);
 }
 function lb2ReceiptSheet_(){
   const ss=lb2SS_(),heads=['操作編號','時間','操作人組別','操作人','功能','摘要','結果'];
@@ -277,7 +278,7 @@ function lb2Guide_(u,uid,parts){
     const cache=CacheService.getScriptCache(),key=lb2GuideKey_(uid),raw=cache.get(key);
     if(!raw)lb2Fail_('操作已逾時，請重新選擇功能。');
     const guide=JSON.parse(raw);
-    if(guide.binding!==u.bindingId||Date.now()-guide.at>180000)lb2Fail_('操作已失效。');
+    if(guide.binding!==u.bindingId||guide.stage!=='reason'||Date.now()-guide.at>180000)lb2Fail_('操作已失效。');
     const planParts=[guide.kind,guide.group,guide.name,guide.value,a[0]];
     const result=lb2Preview_(u,uid,planParts);
     cache.remove(key);return result;
@@ -285,6 +286,9 @@ function lb2Guide_(u,uid,parts){
   if(!['選組','選人','選狀態','選備註'].includes(cmd))return null;
   lb2Require_(u,['admin','teacher','leader']);
   if(!['請假','修改出席','加分'].includes(kind))lb2Fail_('不支援的操作。');
+  if(cmd==='選組'||cmd==='選人'||cmd==='選狀態'){
+    const c=CacheService.getScriptCache();c.remove(lb2GuideKey_(uid));c.remove(lb2PendingKey_(uid));
+  }
   if(cmd==='選組'){
     lb2Require_(u,['admin','teacher']);
     if(a.length>2)lb2Fail_('格式錯誤。');
@@ -310,19 +314,51 @@ function lb2Guide_(u,uid,parts){
   const target=lb2Target_(u,a[1],a[2]),values=kind==='請假'?LB2_STATUS_.slice(2):kind==='修改出席'?LB2_STATUS_:['5','10','20'];
   if(cmd==='選狀態'){
     if(a.length!==3)lb2Fail_('格式錯誤。');
+    lb2SaveGuide_(u,uid,kind,target,'','value');
     const buttons=values.map(v=>lb2Button_(kind==='加分'?'+'+v+' 分':v,'選備註｜'+kind+'｜'+target.group+'｜'+target.name+'｜'+v));
-    return lb2Result_(target.group+' '+target.name+'\n'+(kind==='加分'?'請選擇加分分數，其他分數可使用完整指令。':'請選擇出席狀態。'),buttons);
+    return lb2Result_(target.group+' '+target.name+'\n'+(kind==='加分'?'請選擇加分分數，或直接輸入數字。':'請選擇出席狀態，或直接輸入狀態名稱。'),buttons);
   }
-  if(a.length!==4||!values.includes(a[3]))lb2Fail_('選項不正確。');
+  if(a.length!==4||!(kind==='加分'?/^\d+$/.test(a[3])&&Number.isSafeInteger(+a[3])&&+a[3]>0:values.includes(a[3])))lb2Fail_('選項不正確。');
   const value=a[3];
-  CacheService.getScriptCache().put(lb2GuideKey_(uid),JSON.stringify({kind,group:target.group,name:target.name,value,binding:u.bindingId,at:Date.now()}),180);
+  lb2SaveGuide_(u,uid,kind,target,value,'reason');
   const buttons=[];
   if(kind==='修改出席')buttons.push(lb2Button_('保留原備註','原因｜保留'));
   if(kind!=='加分')buttons.push(lb2Button_('無備註','原因｜'));
   if(kind==='加分')buttons.push(lb2Button_('課堂回答','原因｜課堂回答'),lb2Button_('主動協助','原因｜主動協助'));
-  return lb2Result_(target.group+' '+target.name+'｜'+value+'\n請輸入「原因｜你的原因」，或使用下方選項。',buttons);
+  return lb2Result_(target.group+' '+target.name+'｜'+value+'\n請直接輸入原因（可換行），或使用下方選項。',buttons);
 }
 
+function lb2SaveGuide_(u,uid,kind,target,value,stage){
+  const c=CacheService.getScriptCache();
+  c.remove(lb2PendingKey_(uid));
+  c.put(lb2GuideKey_(uid),JSON.stringify({kind,group:target.group,name:target.name,value,stage,binding:u.bindingId,at:Date.now()}),180);
+}
+function lb2FreeText_(uid,text){
+  const c=CacheService.getScriptCache(),raw=c.get(lb2GuideKey_(uid)),pending=c.get(lb2PendingKey_(uid));
+  if(!raw&&!pending)return {success:true,silent:true};
+  const u=lb2Actor_(uid);
+  lb2Require_(u,['admin','teacher','leader']);
+  const normalized=text.replace(/[０-９]/g,x=>String(x.charCodeAt(0)-65296));
+  const number=/^\d+$/.test(normalized);
+  const valid=(kind,v)=>kind==='加分'?/^\d+$/.test(v)&&Number.isSafeInteger(+v)&&+v>0:(kind==='請假'?LB2_STATUS_.slice(2):LB2_STATUS_).includes(v);
+  if(raw){
+    const g=JSON.parse(raw);
+    if(g.binding!==u.bindingId||Date.now()-g.at>180000){c.remove(lb2GuideKey_(uid));lb2Fail_('操作已逾時，請重新選擇功能。');}
+    if(g.stage==='value'||(g.stage==='reason'&&(g.kind==='加分'?number:LB2_STATUS_.includes(text)))){
+      if(!valid(g.kind,normalized))lb2Fail_(g.kind==='加分'?'請輸入有效的正整數分數。':'請輸入可用的出席狀態。');
+      return lb2Guide_(u,uid,['選備註',g.kind,g.group,g.name,normalized]);
+    }
+    if(g.stage==='reason')return lb2Guide_(u,uid,['原因',text]);
+    return {success:true,silent:true};
+  }
+  const p=JSON.parse(pending);
+  if(p.binding!==u.bindingId||JSON.stringify(p.actor)!==JSON.stringify([u.group,u.name])||Date.now()-p.at>180000)lb2Fail_('確認已失效，請重新操作。');
+  if(!['加分','請假','修改出席'].includes(p.plan.kind))return {success:true,silent:true};
+  if(p.writeEnabled!==lb2Writes_(uid)){c.remove(lb2PendingKey_(uid));lb2Fail_('寫入模式已變更，請重新操作。');}
+  if(!valid(p.plan.kind,normalized))return lb2Result_('尚未送出。請使用原確認按鈕，或輸入新的'+(p.plan.kind==='加分'?'分數':'出席狀態')+'。');
+  const parts=[...p.parts];parts[parts.length-2]=normalized;
+  return lb2Preview_(u,uid,parts);
+}
 function lb2Read_(u,parts){
   const [cmd,...a]=parts;
   if(['選單','測試','測試選單','功能','我的帳號'].includes(cmd)&&a.length===0)return lb2Menu_(u);
@@ -382,7 +418,12 @@ function lineBotCommand_(p){
       return v2WithLock(()=>lb2Preview_(lb2Actor_(uid),uid,parts));
     }
     if(['選組','選人','選狀態','選備註','原因'].includes(cmd))return v2WithLock(()=>lb2Guide_(lb2Actor_(uid),uid,parts));
+    const known=['選單','測試','測試選單','功能','我的帳號','出席狀態','簽到','組員名單','組別清單','最新公告','考試狀態','請假','修改出席','加分','發布公告','設定考試','立即開考','考試時間','關閉考試'];
+    if(!known.includes(cmd))return v2WithLock(()=>lb2FreeText_(uid,text));
     const user=lb2Actor_(uid);
+    if(parts.length===1&&['選單','測試','測試選單','功能','我的帳號','請假','修改出席','加分','發布公告','設定考試','考試時間'].includes(cmd)){
+      const c=CacheService.getScriptCache();c.remove(lb2GuideKey_(uid));c.remove(lb2PendingKey_(uid));
+    }
     if(parts.length===1&&['請假','修改出席','加分','發布公告','設定考試','考試時間'].includes(cmd)){
       lb2Require_(user,['發布公告','設定考試','考試時間'].includes(cmd)?['admin','teacher']:['admin','teacher','leader']);
       if(['請假','修改出席','加分'].includes(cmd)){
