@@ -37,18 +37,23 @@ const LB2_ROLES_={admin:'管理員',teacher:'老師',leader:'組長',student:'�
 const LB2_STATUS_=['正常出席','晚到','公假','事假','病假'];
 const LB2_EXAM_=['隨堂','論語','性理','道德經','六祖'];
 const LB2_RECEIPTS_='LINE操作紀錄';
-function lb2Fail_(message){const e=new Error(message);e.lb2Safe=true;throw e;}
+function lb2Fail_(message,url=''){const e=new Error(message);e.lb2Safe=true;e.lb2Url=url;throw e;}
 function lb2Result_(message,buttons=[],url=''){return {success:true,message,buttons,url};}
 function lb2Button_(label,text){return {label,text};}
 function lb2Date_(){return Utilities.formatDate(new Date(),'Asia/Taipei','yyyy/MM/dd');}
 function lb2SS_(){return SpreadsheetApp.openById(SPREADSHEET_ID);}
+function lb2Allowed_(props,uid){
+  const tester=props.getProperty('LINE_BOT_TEST_USER_ID')||'';
+  return typeof uid==='string'&&/^U[0-9a-f]{32}$/.test(uid)&&/^U[0-9a-f]{32}$/.test(tester)&&(uid===tester||props.getProperty('LINE_BOT_PUBLIC_ENABLED')==='true');
+}
 function lb2Actor_(uid){
   const props=PropertiesService.getScriptProperties();
+  if(!lb2Allowed_(props,uid))lb2Fail_('目前尚未開放此 LINE 帳號使用。');
   const channel=props.getProperty('LINE_CHANNEL_ID');
   if(!channel)lb2Fail_('LINE 登入尚未設定。');
   const key=LINE_BIND_PREFIX_+lineHash_(channel+':'+uid);
   const raw=props.getProperty(key);
-  if(!raw)lb2Fail_('尚未綁定正式帳號，請先至 00 網站完成 LINE 綁定。');
+  if(!raw)lb2Fail_('尚未綁定 00 正式帳號。請開啟原網站，使用既有帳號完成 LINE 綁定，再回到聊天室輸入「選單」。','https://chy0205.github.io/00/');
   const binding=JSON.parse(raw);
   if(!binding||!binding.id||typeof binding.group!=='string'||typeof binding.name!=='string')lb2Fail_('LINE 綁定已失效。');
   const found=v2Find(binding.group,binding.name);
@@ -172,11 +177,17 @@ function lb2Plan_(u,parts){
   return plan;
 }
 function lb2PendingKey_(uid){return 'LB2_PENDING_'+lineHash_(uid);}
-function lb2Writes_(){return PropertiesService.getScriptProperties().getProperty('LINE_BOT_WRITE_ENABLED')==='true';}
+function lb2Writes_(uid){
+  const props=PropertiesService.getScriptProperties();
+  if(!lb2Allowed_(props,uid))return false;
+  return uid===props.getProperty('LINE_BOT_TEST_USER_ID')?
+    props.getProperty('LINE_BOT_WRITE_ENABLED')==='true':
+    props.getProperty('LINE_BOT_PUBLIC_ENABLED')==='true'&&props.getProperty('LINE_BOT_PUBLIC_WRITE_ENABLED')==='true';
+}
 function lb2Preview_(u,uid,parts){
   const plan=lb2Plan_(u,parts),token=Utilities.getUuid().replace(/-/g,'');
-  CacheService.getScriptCache().put(lb2PendingKey_(uid),JSON.stringify({plan,token,at:Date.now(),binding:u.bindingId,actor:[u.group,u.name],parts,writeEnabled:lb2Writes_()}),180);
-  return lb2Result_((lb2Writes_()?'請確認送出（將寫入正式資料）':'預覽測試（目前不會寫入正式資料）')+'\n'+plan.summary+'\n3 分鐘內確認或取消。',[lb2Button_('確認送出','確認 '+token),lb2Button_('取消','取消 '+token)]);
+  CacheService.getScriptCache().put(lb2PendingKey_(uid),JSON.stringify({plan,token,at:Date.now(),binding:u.bindingId,actor:[u.group,u.name],parts,writeEnabled:lb2Writes_(uid)}),180);
+  return lb2Result_((lb2Writes_(uid)?'請確認送出（將寫入正式資料）':'預覽測試（目前不會寫入正式資料）')+'\n'+plan.summary+'\n3 分鐘內確認或取消。',[lb2Button_('確認送出','確認 '+token),lb2Button_('取消','取消 '+token)]);
 }
 function lb2ReceiptSheet_(){
   const ss=lb2SS_(),heads=['操作編號','時間','操作人組別','操作人','功能','摘要','結果'];
@@ -211,8 +222,8 @@ function lb2Confirm_(u,uid,token,cancel){
   const take=JSON.parse(raw);
   if(take.token!==token||take.binding!==u.bindingId||JSON.stringify(take.actor)!==JSON.stringify([u.group,u.name])||Date.now()-take.at>180000)lb2Fail_('確認已失效，請重新操作。');
   if(cancel){cache.remove(key);return lb2Result_('已取消，本次未送出。');}
-  if(take.writeEnabled!==lb2Writes_()){cache.remove(key);lb2Fail_('寫入模式已變更，請重新操作，未送出。');}
-  if(!lb2Writes_()){cache.remove(key);return lb2Result_('預覽確認成功；正式寫入仍關閉，未修改資料。');}
+  if(take.writeEnabled!==lb2Writes_(uid)){cache.remove(key);lb2Fail_('寫入模式已變更，請重新操作，未送出。');}
+  if(!lb2Writes_(uid)){cache.remove(key);return lb2Result_('預覽確認成功；正式寫入仍關閉，未修改資料。');}
   // 鎖內重做權限與資料驗證，避免網站或其他管理員已修改預覽內容。
   const fresh=lb2Plan_(u,take.parts);
   if(JSON.stringify(fresh)!==JSON.stringify(take.plan)){cache.remove(key);lb2Fail_('資料或日期已變動，請重新查詢及確認，未送出。');}
@@ -342,7 +353,7 @@ function lineBotCommand_(p){
     const props=PropertiesService.getScriptProperties(),secret=props.getProperty('LINE_BOT_BRIDGE_SECRET')||'',allowed=props.getProperty('LINE_BOT_TEST_USER_ID')||'';
     const uid=p.userId,ts=p.timestamp,sig=p.signature,raw=p.payload;
     const denied={success:false,error:'LINE 身分驗證未通過'};
-    if(!/^[a-f0-9]{64}$/.test(secret)||!/^U[0-9a-f]{32}$/.test(allowed)||uid!==allowed||
+    if(!/^[a-f0-9]{64}$/.test(secret)||!lb2Allowed_(props,uid)||
       !Number.isSafeInteger(ts)||Math.abs(Date.now()-ts)>60000||typeof sig!=='string'||!/^[a-f0-9]{64}$/.test(sig)||typeof raw!=='string'||raw.length>8000)return denied;
     const expected=Utilities.computeHmacSha256Signature('00|lineBotCommand|'+ts+'|'+uid+'|'+raw,secret,Utilities.Charset.UTF_8).map(b=>('0'+(b&255).toString(16)).slice(-2)).join('');
     let diff=0;for(let i=0;i<64;i++)diff|=expected.charCodeAt(i)^sig.charCodeAt(i);
@@ -367,8 +378,39 @@ function lineBotCommand_(p){
       return lb2Help_(user,cmd);
     }
     return lb2Read_(user,parts)||lb2Result_('請輸入「選單」查看可用功能。');
-  }catch(e){return e&&e.lb2Safe?lb2Result_(e.message):{success:false,error:'暫時無法完成操作，請稍後查詢正式資料。'};}
+  }catch(e){return e&&e.lb2Safe?lb2Result_(e.message,[],e.lb2Url||''):{success:false,error:'暫時無法完成操作，請稍後查詢正式資料。'};}
 }
 // 請在指定測試者完成唯讀/預覽測試後才由 Apps Script 擁有者手動執行。
 function enableLineBotPilotWrites(){PropertiesService.getScriptProperties().setProperty('LINE_BOT_WRITE_ENABLED','true');}
 function disableLineBotPilotWrites(){PropertiesService.getScriptProperties().deleteProperty('LINE_BOT_WRITE_ENABLED');}
+
+// 00 多人開關：正式寫入獨立於原有單一測試者開關。
+// 先由專案擁有者手動執行 enableLineBotPublicRead，再設定 Worker 的 LINE_BOT_PUBLIC_ENABLED=true。
+// 多人正式寫入預設關閉；另行執行 enableLineBotPublicWrites 才會啟用。
+function enableLineBotPublicRead(){
+  v2WithLock(()=>{
+    const props=PropertiesService.getScriptProperties();
+    // 每次由關閉重新開放時，先從唯讀模式開始。
+    if(props.getProperty('LINE_BOT_PUBLIC_ENABLED')!=='true'){
+      props.deleteProperty('LINE_BOT_PUBLIC_WRITE_ENABLED');
+      props.setProperty('LINE_BOT_PUBLIC_ENABLED','true');
+    }
+  });
+}
+function enableLineBotPublicWrites(){
+  v2WithLock(()=>{
+    const props=PropertiesService.getScriptProperties();
+    if(props.getProperty('LINE_BOT_PUBLIC_ENABLED')!=='true')throw Error('請先執行 enableLineBotPublicRead');
+    props.setProperty('LINE_BOT_PUBLIC_WRITE_ENABLED','true');
+  });
+}
+function disableLineBotPublicWrites(){
+  v2WithLock(()=>PropertiesService.getScriptProperties().deleteProperty('LINE_BOT_PUBLIC_WRITE_ENABLED'));
+}
+function disableLineBotPublic(){
+  v2WithLock(()=>{
+    const props=PropertiesService.getScriptProperties();
+    props.deleteProperty('LINE_BOT_PUBLIC_WRITE_ENABLED');
+    props.deleteProperty('LINE_BOT_PUBLIC_ENABLED');
+  });
+}
