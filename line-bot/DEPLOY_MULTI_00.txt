@@ -1,0 +1,11 @@
+00 LINE 多人版 v2.2（僅 00；其他期別不受影響）
+1. 備份目前 GS_identity.gs 與 Worker 部署版本。原 GS_V2.gs 已是 v2 整合版即可保留。
+2. 完整替換同專案 GS_identity.gs，儲存，管理部署作業 > 編輯原部署 > 新增版本。保留 /exec。
+3. 完整替換既有 Cloudflare Worker 的 worker.js，Deploy。原四個 Secret 保留。
+4. GS 手動執行 enableLineBotPublicRead，Cloudflare 新增一個 Production 文字變數 LINE_BOT_PUBLIC_ENABLED，值 true，部署。
+5. 請第二位已完成 00 LINE 綁定的人向同一官方帳號輸入「選單」。未綁定者只會收到網站綁定入口；本人已綁定則依原權限顯示功能。原指定測試者繼續沿用原寫入設定。
+6. 多人預設只開放讀取與操作預覽。確認第二帳號及組員/組長權限後，若要允許其他已綁定成員依其權限寫入，再執行 enableLineBotPublicWrites。
+7. disableLineBotPublicWrites 立即關閉其他人的正式寫入（不影響原測試者）；disableLineBotPublic 關閉其他人的使用。如需關閉全部寫入亦執行 disableLineBotPilotWrites，Cloudflare 文字變數可設定 false 再部署。
+8. 此版仍只接 00、只處理一對一聊天室，不會群發、未修改 LINE OA 自動回覆、未整併 16/17。
+   已做模擬多帳號、跨組、撤銷綁定、不同使用者確認隔離與寫入開關測試；未完成正式多帳號端到端及 400 人尖峰測試。
+此文件更新 DEPLOY_V2.txt 中的單一測試者開放說明，其餘安全、操作與回復注意事項沿用。
