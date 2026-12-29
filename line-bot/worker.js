@@ -7,12 +7,50 @@ const ID=/^U[0-9a-f]{32}$/;
 const GS="https://script.google.com/macros/s/AKfycbwedFl24sNWaDIEJkJ5AHVkbw6yQTwFswawpfn1i1xvJLX8_Nw0PHr5pHWT9zcyIAfS/exec";
 const COMMANDS=new Set(["選單","測試","測試選單","功能","我的帳號","出席狀態","簽到","組員名單","組別清單","最新公告","考試狀態","請假","修改出席","加分","發布公告","設定考試","立即開考","考試時間","關閉考試","選組","選人","選狀態","選備註","原因"]);
 const TEST_ALIASES={"測試簽到":"簽到","測試請假":"請假","測試修改出席":"修改出席","測試加分":"加分"};
+const WEBSITE="https://chy0205.github.io/00/";
 const quick=(label,text)=>({type:"action",action:{type:"message",label,text}});
+const GREEN="#28684F";
+function cardButton(label,action,{primary=false,neutral=false}={}){
+  // Padding plus lg text creates a large tap target without a fixed height that could clip long labels.
+  return {type:"box",layout:"vertical",flex:1,justifyContent:"center",alignItems:"center",
+    paddingAll:"14px",cornerRadius:"12px",backgroundColor:primary?GREEN:neutral?"#EEF1EF":"#E6F2E9",
+    action,contents:[{type:"text",text:label,weight:"bold",size:"lg",color:primary?"#FFFFFF":neutral?"#35463D":GREEN,align:"center",wrap:true}]};
+}
+function isConfirm(b){return /^確認 [a-f0-9]{32}$/.test(b.text)}
+function isNavigation(b){return b.text==="選單"||/^取消 [a-f0-9]{32}$/.test(b.text)||["上一頁","下一頁","其他組別","返回上一步","取消"].includes(b.label)}
+function singleRow(b){return isConfirm(b)||isNavigation(b)||b.label.length>7;}
 function result(message,buttons=[],url=""){
-  const items=buttons.filter(b=>b&&typeof b.label==="string"&&typeof b.text==="string"&&b.label.length<=20&&b.text.length<=300).slice(0,12).map(b=>quick(b.label,b.text));
-  if(!buttons.some(b=>b?.text==="選單"))items.push(quick("返回選單","選單"));
-  const tail=url==="https://chy0205.github.io/00/"?"\n\n00 正式網站："+url:"";
-  return {type:"text",text:String(message).slice(0,4800)+tail,quickReply:{items:items.slice(0,13)}};
+  const safe=buttons.filter(b=>b&&typeof b.label==="string"&&typeof b.text==="string"&&b.label.length>0&&b.label.length<=20&&b.text.length>0&&b.text.length<=300).slice(0,12);
+  if(!safe.some(b=>b.text==="選單"))safe.push({label:"返回選單",text:"選單"});
+  const actual=String(message).slice(0,4800)||"請選擇功能。";
+  const hasSite=url===WEBSITE;
+  const tail=hasSite?"\n\n00 正式網站："+WEBSITE:"";
+  const fallback={type:"text",text:actual+tail,quickReply:{items:safe.map(b=>quick(b.label,b.text)).slice(0,13)}};
+  const navigation=[],normal=[];
+  for(const b of safe)(isNavigation(b)?navigation:normal).push(b);
+  const contents=[];
+  const make=b=>cardButton(b.label,{type:"message",label:b.label,text:b.text},{primary:isConfirm(b)||b.text==="簽到",neutral:isNavigation(b)});
+  for(let i=0;i<normal.length;){
+    const b=normal[i++];
+    if(singleRow(b)||i===normal.length||singleRow(normal[i])){contents.push(make(b));continue;}
+    contents.push({type:"box",layout:"horizontal",spacing:"sm",contents:[make(b),make(normal[i++])]});
+  }
+  if(hasSite)contents.push(cardButton("開啟 00 正式網站",{type:"uri",label:"開啟正式網站",uri:WEBSITE},{primary:true}));
+  for(let i=0;i<navigation.length;i++){
+    const b=navigation[i];
+    if(b.label==="上一頁"&&navigation[i+1]?.label==="下一頁"){
+      contents.push({type:"box",layout:"horizontal",spacing:"sm",contents:[make(b),make(navigation[++i])]});
+    }else contents.push(make(b));
+  }
+  // Keep lengthy announcements/list text in a standard LINE text message so paragraphs/links are retained.
+  const isLong=actual.length>700||actual.split("\n").length>16;
+  const body=[{type:"text",text:"崇華整合管理系統",size:"lg",weight:"bold",color:GREEN,wrap:true},
+    {type:"separator",margin:"md"}];
+  if(!isLong)body.push({type:"text",text:actual,wrap:true,size:"md",color:"#25382D",margin:"md"});
+  body.push({type:"box",layout:"vertical",spacing:"md",margin:"lg",contents});
+  const alt=(actual.slice(0,260)+(hasSite?"\n"+WEBSITE:"")+"\n操作："+safe.map(b=>b.label).join("、")).slice(0,400);
+  const flex={type:"flex",altText:alt,contents:{type:"bubble",size:"giga",body:{type:"box",layout:"vertical",paddingAll:"16px",backgroundColor:"#F3F8F4",contents:body}}};
+  return {messages:isLong?[{type:"text",text:actual+tail},flex]:[flex],fallback:[fallback]};
 }
 async function verifySignature(secret,signature,raw){
   if(!signature||!/^[A-Za-z0-9+/]{43}=$/.test(signature))return false;
@@ -54,15 +92,19 @@ async function handleEvent(event,env){
     else reply=await commandReply(event,env,text);
   }else return;
   try{
-    const res=await fetch("https://api.line.me/v2/bot/message/reply",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+env.LINE_CHANNEL_ACCESS_TOKEN},body:JSON.stringify({replyToken:event.replyToken,messages:[reply]})});
-    if(!res.ok)console.warn("LINE reply rejected; HTTP",res.status);
+    const res=await fetch("https://api.line.me/v2/bot/message/reply",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+env.LINE_CHANNEL_ACCESS_TOKEN},body:JSON.stringify({replyToken:event.replyToken,messages:reply.messages})});
+    if(res.status===400){
+      // A validation rejection has not confirmed delivery; try the original plain text format once.
+      const fallback=await fetch("https://api.line.me/v2/bot/message/reply",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+env.LINE_CHANNEL_ACCESS_TOKEN},body:JSON.stringify({replyToken:event.replyToken,messages:reply.fallback})});
+      if(!fallback.ok)console.warn("LINE fallback rejected; HTTP",fallback.status);
+    }else if(!res.ok)console.warn("LINE reply rejected; HTTP",res.status);
   }catch{console.warn("LINE reply network failure");}
 }
 export default {
   async fetch(request,env,ctx){
     const path=new URL(request.url).pathname;
     const response=(text,status=200)=>new Response(text,{status,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
-    if(request.method==="GET"&&path==="/")return response("Chung Hua 00 LINE bot pilot v2");
+    if(request.method==="GET"&&path==="/")return response("Chung Hua 00 LINE bot pilot v2.1");
     if(path!=="/webhook")return response("Not found",404);
     if(request.method!=="POST")return response("Method not allowed",405);
     if(!env.LINE_CHANNEL_SECRET||!env.LINE_CHANNEL_ACCESS_TOKEN||!ID.test(env.LINE_TEST_USER_ID||""))return response("Not configured",503);
