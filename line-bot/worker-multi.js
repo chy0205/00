@@ -33,11 +33,11 @@ function cardButton(label,action,{primary=false,neutral=false}={}){
     paddingAll:"14px",cornerRadius:"12px",backgroundColor:primary?GREEN:neutral?"#EEF1EF":"#E6F2E9",
     action,contents:[{type:"text",text:label,weight:"bold",size:"lg",color:primary?"#FFFFFF":neutral?"#35463D":GREEN,align:"center",wrap:true}]};
 }
-function isConfirm(b){return /^(?:(?:00|17)｜)?(?:確認|確認作業) [a-f0-9]{32}$/.test(b.text)}
+function isConfirm(b){return /^(?:(?:00|17)｜)?(?:確認|確認作業|確認設定作業) [a-f0-9]{32}$/.test(b.text)}
 function isNavigation(b){return /^(?:(?:00|17)｜)?選單$/.test(b.text)||/^(?:(?:00|17)｜)?取消 [a-f0-9]{32}$/.test(b.text)||["上一頁","下一頁","其他組別","返回上一步","取消","切換系統"].includes(b.label)}
 function singleRow(b){return isConfirm(b)||isNavigation(b)||b.label.length>7;}
 function result(message,buttons=[],url="",platform="00",switchable=false){
-  const safe=buttons.filter(b=>b&&typeof b.label==="string"&&typeof b.text==="string"&&b.label.length>0&&b.label.length<=20&&b.text.length>0&&b.text.length<=(switchable?297:300)).slice(0,13).map(b=>({...b,text:switchable?platform+"｜"+b.text:b.text}));
+  const safe=buttons.filter(b=>b&&typeof b.label==="string"&&typeof b.text==="string"&&b.label.length>0&&b.label.length<=20&&b.text.length>0&&b.text.length<=(switchable?297:300)).slice(0,14).map(b=>({...b,text:switchable?platform+"｜"+b.text:b.text}));
   if(switchable)safe.push({label:"切換系統",text:"切換系統"});
   if(!safe.some(b=>b.text==="選單"||b.text===platform+"｜選單"))safe.push({label:"返回選單",text:switchable?platform+"｜選單":"選單"});
   const actual=((switchable?"目前系統："+PLATFORMS[platform].name+"\n":"")+String(message)).slice(0,4800)||"請選擇功能。";
@@ -102,7 +102,7 @@ async function commandReply(event,env,text,platform="00",switchable=false){
   const secret=(platform==="17"?env.LINE_17_BRIDGE_SECRET:env.LINE_BOT_BRIDGE_SECRET)||"";
   if(!/^[a-f0-9]{64}$/.test(secret))return result("正式帳號驗證尚未設定。",[],"",platform,switchable);
   try{return renderResponse(await bridgeRequest(event,env,text,platform),platform,switchable);}
-  catch{return result(/^(確認|確認作業) /.test(text)?"本次操作結果尚未確認，請先查詢正式網站，勿重複送出。":"暫時無法完成操作，請稍後再試。",[],"",platform,switchable);}
+  catch{return result(/^(確認|確認作業|確認設定作業) /.test(text)?"本次操作結果尚未確認，請先查詢正式網站，勿重複送出。":"暫時無法完成操作，請稍後再試。",[],"",platform,switchable);}
 }
 const HW_MAX_BYTES=5*1024*1024;
 async function mediaReply(event,env,platform,switchable){
@@ -194,7 +194,7 @@ export default {
   async fetch(request,env,ctx){
     const path=new URL(request.url).pathname;
     const response=(text,status=200)=>new Response(text,{status,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
-    if(request.method==="GET"&&path==="/")return response("Chung Hua LINE multi-platform 00/17 homework pilot r1");
+    if(request.method==="GET"&&path==="/")return response("Chung Hua LINE multi-platform 00/17 homework management pilot r1");
     if(path!=="/webhook")return response("Not found",404);
     if(request.method!=="POST")return response("Method not allowed",405);
     if(!env.LINE_CHANNEL_SECRET||!env.LINE_CHANNEL_ACCESS_TOKEN||!ID.test(env.LINE_TEST_USER_ID||""))return response("Not configured",503);
