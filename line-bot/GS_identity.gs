@@ -128,7 +128,7 @@ function lb2Help_(u,cmd){
   const own='（本組可省略組別）';
   if(cmd==='請假')return lb2Result_('請假格式：\n請假｜姓名｜事假｜原因\n跨組：請假｜組別｜姓名｜事假｜原因\n假別：公假、事假、病假。'+own,[lb2Button_('組員名單','組員名單')]);
   if(cmd==='修改出席')return lb2Result_('修改出席格式：\n修改出席｜姓名｜正常出席｜原因\n跨組：修改出席｜組別｜姓名｜狀態｜原因\n狀態：'+LB2_STATUS_.join('、')+'。備註輸入「保留」維持原備註。',[lb2Button_('組員名單','組員名單')]);
-  if(cmd==='加分')return lb2Result_('加分格式：\n加分｜姓名｜5｜原因\n跨組：加分｜組別｜姓名｜5｜原因\n分數為正整數，可直接輸入分數。'+own,[lb2Button_('組員名單','組員名單')]);
+  if(cmd==='加分')return lb2Result_('加分格式：\n加分｜姓名｜5｜原因\n跨組：加分｜組別｜姓名｜5｜原因\n分數為正整數，可直接輸入分數。\n亦可貼上多行格式：\n【加分回報】\n組別：\n姓名：\n分數：\n原因：\n備註：'+own,[lb2Button_('組員名單','組員名單')]);
   if(cmd==='發布公告')return lb2Result_('發布公告｜標題｜內容\n將新增至網站公告，LINE 不會自動群發。');
   return lb2Result_('立即開考｜60\n（開放 60 分鐘；1–240 分鐘）\n考試時間｜2026-12-29 10:00｜2026-12-29 11:00\n指定類型：考試時間｜論語｜開始｜結束\n關閉考試（隨堂）\n關閉考試｜類型\n以上皆為台灣時間。',[lb2Button_('考試狀態','考試狀態')]);
 }
@@ -308,7 +308,7 @@ function lb2Guide_(u,uid,parts){
     if(page.prev)buttons.push(lb2Button_('上一頁',make(page.index-1)));
     if(page.next)buttons.push(lb2Button_('下一頁',make(page.index+1)));
     if(u.roles.some(r=>['admin','teacher'].includes(r)))buttons.push(lb2Button_('其他組別','選組｜'+kind+'｜0'));
-    return lb2Result_(group+'｜'+kind+'\n請選擇組員（共 '+names.length+' 人）。\n亦可直接輸入：'+kind+'｜姓名｜'+(kind==='加分'?'分數':'狀態')+'｜原因',buttons);
+    return lb2Result_(group+'｜'+kind+'\n請選擇組員（共 '+names.length+' 人）。\n亦可直接輸入：'+kind+'｜姓名｜'+(kind==='加分'?'分數':'狀態')+'｜原因'+(kind==='加分'?'\n也可直接貼上「【加分回報】」多行表格。':''),buttons);
   }
   if(a.length<3)lb2Fail_('格式錯誤。');
   const target=lb2Target_(u,a[1],a[2]),values=kind==='請假'?LB2_STATUS_.slice(2):kind==='修改出席'?LB2_STATUS_:['5','10','20'];
@@ -376,6 +376,35 @@ function lb2Natural_(u,uid,text){
   const x=unique[0];
   if(x.kind==='加分'&&!x.reason)return lb2Guide_(u,uid,['選備註',x.kind,x.group,x.name,x.value]);
   return lb2Preview_(u,uid,[x.kind,x.group,x.name,x.value,x.reason]);
+}
+// Explicit multiline report forms take priority over an unfinished guided operation.
+// Keep the existing bonus reason column; optional notes are appended on a new line.
+function lb2BonusReport_(u,uid,text){
+  lb2Require_(u,['admin','teacher','leader']);
+  const lines=text.split(/\r\n|\n|\r/);
+  lines.shift();
+  const fields=Object.create(null);
+  let key='';
+  for(const raw of lines){
+    const line=raw.trim();
+    if(!line){if(key==='原因'||key==='備註')fields[key]+='\n';continue;}
+    const m=/^(組別|姓名|分數|原因|備註)\s*[:：]\s*(.*)$/.exec(line);
+    if(m){
+      key=m[1];
+      if(Object.prototype.hasOwnProperty.call(fields,key))lb2Fail_('「'+key+'」重複填寫，請修正後重新送出。');
+      fields[key]=m[2];
+    }else if(key==='原因'||key==='備註'){
+      fields[key]+='\n'+raw;
+    }else{
+      lb2Fail_('無法辨識加分回報欄位，請使用「組別：」「姓名：」「分數：」「原因：」「備註：」。');
+    }
+  }
+  for(const k of ['組別','姓名','分數','原因']){
+    if(!fields[k]||!fields[k].trim())lb2Fail_('加分回報缺少「'+k+'」，請補齊後重新送出。');
+  }
+  const points=fields['分數'].trim().replace(/[０-９]/g,c=>String(c.charCodeAt(0)-65296)).replace(/\s*分$/,'').replace(/^[+＋]\s*/,'');
+  const reason=fields['原因'].trim()+(fields['備註']&&fields['備註'].trim()?'\n備註：'+fields['備註'].trim():'');
+  return lb2Preview_(u,uid,['加分',fields['組別'].trim(),fields['姓名'].trim(),points,reason]);
 }
 function lb2FreeText_(uid,text){
   const c=CacheService.getScriptCache(),raw=c.get(lb2GuideKey_(uid)),pending=c.get(lb2PendingKey_(uid));
@@ -460,6 +489,8 @@ function lineBotCommand_(p){
     const text=payload.text.trim();
     const match=/^(確認|取消) ([a-f0-9]{32})$/.exec(text);
     if(match)return v2WithLock(()=>lb2Confirm_(lb2Actor_(uid),uid,match[2],match[1]==='取消'));
+    if(/^(?:【\s*加分回報\s*】|加分回報)[ \t]*(?:\r\n|\n|\r|$)/.test(text))
+      return v2WithLock(()=>lb2BonusReport_(lb2Actor_(uid),uid,text));
     const parts=text.split(/[|｜]/).map(v=>v.trim()),cmd=parts[0];
     const writeKinds=['請假','修改出席','加分','發布公告','立即開考','考試時間','關閉考試'];
     if(writeKinds.includes(cmd)&&!(parts.length===1&&['請假','修改出席','加分','發布公告','考試時間'].includes(cmd))){
