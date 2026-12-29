@@ -1,5 +1,5 @@
 /**
- * 崇華 00 LINE Messaging API — 指定測試者的正式資料介接。
+ * 崇華 00 LINE Messaging API — 多人模式預設關閉，開放後仍沿用 GS 綁定與權限。
  * 原生聊天室；GPS 簽到仍走 00 正式網站；只用 Reply API。
  */
 const encoder=new TextEncoder();
@@ -79,7 +79,7 @@ async function commandReply(event,env,text){
   }
 }
 async function handleEvent(event,env){
-  if(event?.source?.type!=="user"||event.source.userId!==env.LINE_TEST_USER_ID||event.mode==="standby"||typeof event.replyToken!=="string"||!event.replyToken||!Number.isSafeInteger(event.timestamp))return;
+  if(event?.source?.type!=="user"||(!ID.test(event.source.userId||"")||(event.source.userId!==env.LINE_TEST_USER_ID&&env.LINE_BOT_PUBLIC_ENABLED!=="true"))||event.mode==="standby"||typeof event.replyToken!=="string"||!event.replyToken||!Number.isSafeInteger(event.timestamp))return;
   let reply;
   if(event.type==="follow"){reply=await commandReply(event,env,"選單");}
   else if(event.type==="message"&&event.message?.type==="location"){
@@ -104,7 +104,7 @@ export default {
   async fetch(request,env,ctx){
     const path=new URL(request.url).pathname;
     const response=(text,status=200)=>new Response(text,{status,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
-    if(request.method==="GET"&&path==="/")return response("Chung Hua 00 LINE bot pilot v2.1");
+    if(request.method==="GET"&&path==="/")return response("Chung Hua 00 LINE bot v2.2");
     if(path!=="/webhook")return response("Not found",404);
     if(request.method!=="POST")return response("Method not allowed",405);
     if(!env.LINE_CHANNEL_SECRET||!env.LINE_CHANNEL_ACCESS_TOKEN||!ID.test(env.LINE_TEST_USER_ID||""))return response("Not configured",503);
