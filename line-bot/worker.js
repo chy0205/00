@@ -1,12 +1,12 @@
 /**
  * 崇華 00 LINE Messaging API — 第一階段：原生聊天室連線測試。
- * 不連接 GS、不記錄位置或個資、不寫入出席或加分資料。
+ * 帳號唯讀驗證，不記錄位置或個資、不寫入出席或加分資料。
  * 僅限指定測試者的一對一聊天室；只使用 Reply API。
  */
 const encoder = new TextEncoder();
 const ID = /^U[0-9a-f]{32}$/;
-const labels = ["測試簽到", "測試請假", "測試修改出席", "測試加分"];
-const menu = () => ({type:"text",text:"崇華整合管理系統｜聊天室連線測試\n請選擇功能。此階段不連接正式資料，也不會新增出席或加分紀錄。",quickReply:{items:labels.map(label=>({type:"action",action:{type:"message",label,text:label}}))}});
+const labels = ["我的帳號", "測試簽到", "測試請假", "測試修改出席", "測試加分"];
+const menu = () => ({type:"text",text:"崇華整合管理系統｜聊天室連線測試\n請選擇功能。此階段僅開放帳號唯讀驗證，不會新增出席或加分紀錄。",quickReply:{items:labels.map(label=>({type:"action",action:{type:"message",label,text:label}}))}});
 const back = () => ({type:"action", action:{type:"message",label:"返回測試選單",text:"測試選單"}});
 function result(text, items=[]) {
   return {type:"text",text,quickReply:{items:[...items,back()]}};
@@ -33,9 +33,27 @@ async function verifySignature(secret, signature, raw) {
     return await crypto.subtle.verify("HMAC",key,bytes,raw);
   }catch{return false;}
 }
+async function identityReply(event,env) {
+  const secret=env.LINE_BOT_BRIDGE_SECRET||"";
+  if(!/^[a-f0-9]{64}$/.test(secret))return result("正式帳號驗證尚未設定。");
+  const userId=event.source.userId,timestamp=Date.now();
+  try {
+    const key=await crypto.subtle.importKey("raw",encoder.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+    const mac=await crypto.subtle.sign("HMAC",key,encoder.encode("00|lineBotIdentity|"+timestamp+"|"+userId));
+    const signature=Array.from(new Uint8Array(mac),b=>b.toString(16).padStart(2,"0")).join("");
+    const response=await fetch("https://script.google.com/macros/s/AKfycbwedFl24sNWaDIEJkJ5AHVkbw6yQTwFswawpfn1i1xvJLX8_Nw0PHr5pHWT9zcyIAfS/exec",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"lineBotIdentity",userId,timestamp,signature}),signal:AbortSignal.timeout(10000)});
+    if(!response.ok)throw Error("http");
+    const r=await response.json();
+    if(r.success!==true)throw Error("identity");
+    if(r.bound===false)return result("目前 LINE 尚未找到有效的正式帳號綁定，請先至 00 正式網站確認。");
+    if(r.bound!==true||typeof r.group!=="string"||typeof r.name!=="string"||!Array.isArray(r.roles)||!r.roles.length||r.roles.some(x=>typeof x!=="string"))throw Error("format");
+    const names={admin:"管理員",teacher:"講師",leader:"組長",student:"學員",publisher:"公告發布者",password_reset:"密碼重設授權"};
+    return result("正式帳號驗證成功（唯讀）\n組別："+r.group+"\n姓名："+r.name+"\n權限："+r.roles.map(x=>names[x]||"其他權限").join("、")+"\n尚未開放正式資料寫入。");
+  }catch{return result("暫時無法完成正式帳號驗證，請稍後再試。");}
+}
 async function handleEvent(event, env) {
   if(event?.source?.type!=="user" || event.source.userId!==env.LINE_TEST_USER_ID || event.mode==="standby" || typeof event.replyToken!=="string" || !event.replyToken) return;
-  const reply=getReply(event); if(!reply)return;
+  const reply=event.type==="message"&&event.message?.type==="text"&&event.message.text.trim()==="我的帳號"?await identityReply(event,env):getReply(event); if(!reply)return;
   try {
     const res=await fetch("https://api.line.me/v2/bot/message/reply",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+env.LINE_CHANNEL_ACCESS_TOKEN},body:JSON.stringify({replyToken:event.replyToken,messages:[reply]})});
     if(!res.ok) console.warn("LINE reply rejected; HTTP",res.status);
