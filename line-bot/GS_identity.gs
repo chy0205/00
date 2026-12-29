@@ -374,10 +374,14 @@ function lb2NaturalParse_(tail){
   // Disallow a decimal/date/time immediately after the score rather than silently truncating it.
   const head=/^(?:加分\s*)?[+＋]?([0-9０-９]+)([\s\S]*)$/.exec(first);
   if(head&&/^[.．/／:：,，\-－～~][0-9０-９]/.test(head[2]))return null;
-  const end=!head&&(/^(.+?)\s+([0-9０-９]+)\s*分?$/.exec(first)||/^([^\d０-９]+?)([0-9０-９]+)\s*分?$/.exec(first));
-  if(!head&&!end)return null;
-  const value=digits(head?head[1]:end[2]);
-  const reason=[(head?head[2].replace(/^分(?!享|析|類|工|配|組|發|辨|擔|別|鐘|秒|數)/,'').replace(/^\s*[:：]?\s*/,''):end[1]).trim(),extra].filter(Boolean).join('\n');
+  // Reason-first with a score followed by a space and a note/date on the same line.
+  // The reason prefix excludes digits, so dates and decimal values are not mined for points.
+  const middle=!head&&/^([^0-9０-９+＋]+?)[ \t\u3000]*[+＋]?([0-9０-９]+)(?:[ \t\u3000]*分)?[ \t\u3000]+(\S[\s\S]*)$/.exec(first);
+  if(middle&&/^[.．/／:：,，\-－～~][ \t\u3000]*[0-9０-９]/.test(middle[3]))return null;
+  const end=!head&&!middle&&(/^(.+?)\s+([0-9０-９]+)\s*分?$/.exec(first)||/^([^\d０-９]+?)([0-9０-９]+)\s*分?$/.exec(first));
+  if(!head&&!middle&&!end)return null;
+  const value=digits(head?head[1]:middle?middle[2]:end[2]);
+  const reason=[(head?head[2].replace(/^分(?!享|析|類|工|配|組|發|辨|擔|別|鐘|秒|數)/,'').replace(/^\s*[:：]?\s*/,''):middle?middle[1]:end[1]).trim(),middle?'備註：'+middle[3].trim():'',extra].filter(Boolean).join('\n');
   return {kind:'加分',value,reason};
 }
 function lb2Natural_(u,uid,text){
