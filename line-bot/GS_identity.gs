@@ -30,3 +30,345 @@ function lineBotIdentity_(p) {
   const role=String(user.data[3]||'學員');
   return {success:true,bound:true,group:String(user.data[0]),name:String(user.data[1]),role,roles:v2Roles(role)};
 }
+
+// ===== 00 聊天室正式資料介接（第二版，預設指定測試者、寫入關閉） =====
+// GS 只信任簽章通過的 Worker；權限、群組及最新狀態全部重新從原系統取得。
+const LB2_ROLES_={admin:'管理員',teacher:'老師',leader:'組長',student:'組員'};
+const LB2_STATUS_=['正常出席','晚到','公假','事假','病假'];
+const LB2_EXAM_=['隨堂','論語','性理','道德經','六祖'];
+const LB2_RECEIPTS_='LINE操作紀錄';
+function lb2Fail_(message){const e=new Error(message);e.lb2Safe=true;throw e;}
+function lb2Result_(message,buttons=[],url=''){return {success:true,message,buttons,url};}
+function lb2Button_(label,text){return {label,text};}
+function lb2Date_(){return Utilities.formatDate(new Date(),'Asia/Taipei','yyyy/MM/dd');}
+function lb2SS_(){return SpreadsheetApp.openById(SPREADSHEET_ID);}
+function lb2Actor_(uid){
+  const props=PropertiesService.getScriptProperties();
+  const channel=props.getProperty('LINE_CHANNEL_ID');
+  if(!channel)lb2Fail_('LINE 登入尚未設定。');
+  const key=LINE_BIND_PREFIX_+lineHash_(channel+':'+uid);
+  const raw=props.getProperty(key);
+  if(!raw)lb2Fail_('尚未綁定正式帳號，請先至 00 網站完成 LINE 綁定。');
+  const binding=JSON.parse(raw);
+  if(!binding||!binding.id||typeof binding.group!=='string'||typeof binding.name!=='string')lb2Fail_('LINE 綁定已失效。');
+  const found=v2Find(binding.group,binding.name);
+  if(!found||!found.data[2])lb2Fail_('帳號不存在或尚未註冊。');
+  const role=String(found.data[3]||'學員');
+  const roles=v2Roles(role).filter(r=>Object.prototype.hasOwnProperty.call(LB2_ROLES_,r));
+  if(!roles.length)lb2Fail_('此帳號沒有聊天室使用權限。');
+  const level=['admin','teacher','leader','student'].find(r=>roles.includes(r));
+  return {group:String(found.data[0]).trim(),name:String(found.data[1]).trim(),role,roles,level,bindingId:binding.id};
+}
+function lb2Require_(user,allowed){if(!user.roles.some(r=>allowed.includes(r)))lb2Fail_('權限不足，無法執行此操作。');}
+function lb2IsStaff_(u){return u.roles.some(r=>['admin','teacher','leader'].includes(r));}
+function lb2Group_(u,g){
+  g=String(g||u.group).trim();
+  if(!g||g.length>80)lb2Fail_('組別格式錯誤。');
+  if(g!==u.group&&!u.roles.some(r=>['admin','teacher'].includes(r)))lb2Fail_('只能操作自己組別的組員。');
+  return g;
+}
+function lb2Target_(u,g,n){
+  g=lb2Group_(u,g); n=String(n||'').trim();
+  if(!n||n.length>80)lb2Fail_('請填寫正確姓名。');
+  const found=v2Find(g,n);
+  if(!found)lb2Fail_('找不到該組別及姓名，請先查詢組員名單。');
+  return {group:String(found.data[0]).trim(),name:String(found.data[1]).trim()};
+}
+function lb2Attendance_(g,n){
+  const sheet=lb2SS_().getSheetByName('簽到'+lb2Date_());
+  const row=attendanceLatestRow_(sheet,g,n);
+  return row?{row:row.row,time:attendanceTime_(row.data[0]),status:String(row.data[3]||''),reason:String(row.data[4]||'')}:null;
+}
+function lb2AttendanceText_(r){return r?'狀態：'+r.status+'\n時間：'+(r.time||'無')+(r.reason?'\n備註：'+r.reason:''):'今日尚無出席紀錄。';}
+function lb2Config_(){
+  const sh=lb2SS_().getSheetByName('Config'),cfg={};
+  if(!sh||sh.getLastRow()<2)return cfg;
+  sh.getRange(2,1,sh.getLastRow()-1,3).getValues().forEach(r=>{
+    const fmt=v=>v instanceof Date?Utilities.formatDate(v,'Asia/Taipei','yyyy-MM-dd HH:mm'):String(v||'');
+    if(r[0])cfg[String(r[0]).trim()]={start:fmt(r[1]),end:fmt(r[2])};
+  });
+  return cfg;
+}
+function lb2QuizDate_(value){
+  const m=String(value).match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/);
+  if(!m)lb2Fail_('時間格式：YYYY-MM-DD HH:mm（台灣時間）。');
+  const d=new Date(Date.UTC(+m[1],+m[2]-1,+m[3],+m[4]-8,+m[5]));
+  if(Utilities.formatDate(d,'Asia/Taipei','yyyy-MM-dd HH:mm')!==value)lb2Fail_('日期或時間無效。');
+  return d.getTime();
+}
+function lb2Users_(){
+  const ss=lb2SS_();
+  return v3UsersEnabled()?v3AllUsers():v2UsersSheet(ss).getDataRange().getValues().slice(1);
+}
+function lb2Menu_(u){
+  const labels=['我的帳號','出席狀態','簽到','最新公告','考試狀態'];
+  if(lb2IsStaff_(u))labels.push('組員名單','請假','修改出席','加分');
+  if(u.roles.some(r=>['admin','teacher'].includes(r)))labels.push('發布公告','設定考試');
+  return lb2Result_('崇華整合管理系統｜00\n'+u.group+' '+u.name+'｜'+u.roles.map(r=>LB2_ROLES_[r]).join('、')+'\n請選擇功能。',labels.map(s=>lb2Button_(s,s)));
+}
+function lb2Help_(u,cmd){
+  const own='（本組可省略組別）';
+  if(cmd==='請假')return lb2Result_('請假格式：\n請假｜姓名｜事假｜原因\n跨組：請假｜組別｜姓名｜事假｜原因\n假別：公假、事假、病假。'+own,[lb2Button_('組員名單','組員名單')]);
+  if(cmd==='修改出席')return lb2Result_('修改出席格式：\n修改出席｜姓名｜正常出席｜原因\n跨組：修改出席｜組別｜姓名｜狀態｜原因\n狀態：'+LB2_STATUS_.join('、')+'。備註輸入「保留」維持原備註。',[lb2Button_('組員名單','組員名單')]);
+  if(cmd==='加分')return lb2Result_('加分格式：\n加分｜姓名｜5｜原因\n跨組：加分｜組別｜姓名｜5｜原因\n分數為正整數（本測試每次 1–100 分）。'+own,[lb2Button_('組員名單','組員名單')]);
+  if(cmd==='發布公告')return lb2Result_('發布公告｜標題｜內容\n將新增至網站公告，LINE 不會自動群發。');
+  return lb2Result_('立即開考｜60\n（開放 60 分鐘；1–240 分鐘）\n考試時間｜2026-12-29 10:00｜2026-12-29 11:00\n指定類型：考試時間｜論語｜開始｜結束\n關閉考試（隨堂）\n關閉考試｜類型\n以上皆為台灣時間。',[lb2Button_('考試狀態','考試狀態')]);
+}
+function lb2OwnText_(s,max,label){
+  if(typeof s!=='string'||s.length>max)lb2Fail_(label+'長度不符。');
+  return s;
+}
+function lb2BonusSheet_(){
+  return lb2SS_().getSheets().map(sh=>sh.getName()).filter(s=>s.indexOf('加分_')===0).sort((a,b)=>b.localeCompare(a))[0]||'';
+}
+function lb2Plan_(u,parts){
+  const [cmd,...args]=parts;
+  let plan={kind:cmd,date:lb2Date_()};
+  if(['請假','修改出席','加分'].includes(cmd)){
+    lb2Require_(u,['admin','teacher','leader']);
+    if(args.length!==3&&args.length!==4)lb2Fail_('輸入格式有誤，請重新點選功能。');
+    const a=args.length===3?[u.group,...args]:args;
+    const t=lb2Target_(u,a[0],a[1]);
+    plan={...plan,...t};
+    if(cmd==='加分'){
+      if(!/^\d{1,3}$/.test(a[2])||+a[2]<1||+a[2]>100)lb2Fail_('本測試加分須為 1–100 的正整數。');
+      plan.points=+a[2];plan.reason=lb2OwnText_(a[3],300,'加分原因');
+      if(!plan.reason)lb2Fail_('請填寫加分原因。');
+      plan.bonusSheet=lb2BonusSheet_();
+      plan.summary='加分：'+t.group+' '+t.name+'\n分數：+'+plan.points+'\n原因：'+plan.reason+'\n加分頁：'+(plan.bonusSheet||'尚無加分頁，將依原系統建立');
+    }else{
+      if(!(cmd==='請假'?LB2_STATUS_.slice(2):LB2_STATUS_).includes(a[2]))lb2Fail_('狀態不正確。');
+      plan.status=a[2];plan.old=lb2Attendance_(t.group,t.name);
+      if(a[3]==='保留'&&cmd==='修改出席'){plan.keepReason=true;}else{plan.reason=lb2OwnText_(a[3],300,'原因');}
+      plan.summary=t.group+' '+t.name+'\n日期：'+plan.date+'\n原狀態：'+(plan.old?plan.old.status:'尚無紀錄')+'\n新狀態：'+plan.status+'\n備註：'+(plan.keepReason?'保留原備註':(plan.reason||'無'));
+    }
+  }else if(cmd==='發布公告'){
+    // 00 正式權限允許 admin/teacher 發布；不將額外舊角色引入四角色聊天室。
+    lb2Require_(u,['admin','teacher']);
+    if(args.length!==2||!args.every(Boolean))lb2Fail_('請輸入公告標題及內容。');
+    if(!lb2SS_().getSheetByName('Bulletin')||lb2SS_().getSheetByName('Bulletin').getLastRow()<1)lb2Fail_('公告工作表未初始化，請先確認網站。');
+    plan.title=lb2OwnText_(args[0],100,'標題');plan.content=lb2OwnText_(args[1],1000,'內容');
+    plan.summary='發布網站公告（不推播）：\n'+plan.title+'\n'+plan.content;
+  }else if(['立即開考','考試時間','關閉考試'].includes(cmd)){
+    lb2Require_(u,['admin','teacher']);
+    let type='隨堂',start='',end='';
+    if(cmd==='立即開考'){
+      if(args.length!==1||!/^\d{1,3}$/.test(args[0])||+args[0]<1||+args[0]>240)lb2Fail_('請輸入 1–240 分鐘。');
+      plan.minutes=+args[0];
+      start='立即';end=plan.minutes+' 分鐘後';
+    }else if(cmd==='考試時間'){
+      if(args.length===3)type=args[0];
+      if(args.length!==2&&args.length!==3)lb2Fail_('請輸入開始與結束時間。');
+      [start,end]=args.slice(-2);
+      if(lb2QuizDate_(end)<=lb2QuizDate_(start)||lb2QuizDate_(end)<=Date.now())lb2Fail_('結束須晚於開始，且不能已過期。');
+    }else{
+      if(args.length>1)lb2Fail_('請輸入正確的考試類型。');
+      type=args[0]||'隨堂';
+    }
+    if(!LB2_EXAM_.includes(type))lb2Fail_('不支援的考試類型。');
+    plan.exam=type;plan.start=start;plan.end=end;plan.oldConfig=lb2Config_()[type]||null;
+    plan.summary='考試：'+type+'\n原時段：'+(plan.oldConfig?plan.oldConfig.start+' ～ '+plan.oldConfig.end:'尚無設定')+'\n新時段：'+(cmd==='關閉考試'?'關閉':start+' ～ '+end);
+  }else lb2Fail_('不支援的功能。');
+  return plan;
+}
+function lb2PendingKey_(uid){return 'LB2_PENDING_'+lineHash_(uid);}
+function lb2Writes_(){return PropertiesService.getScriptProperties().getProperty('LINE_BOT_WRITE_ENABLED')==='true';}
+function lb2Preview_(u,uid,parts){
+  const plan=lb2Plan_(u,parts),token=Utilities.getUuid().replace(/-/g,'');
+  CacheService.getScriptCache().put(lb2PendingKey_(uid),JSON.stringify({plan,token,at:Date.now(),binding:u.bindingId,actor:[u.group,u.name],parts,writeEnabled:lb2Writes_()}),180);
+  return lb2Result_((lb2Writes_()?'請確認送出（將寫入正式資料）':'預覽測試（目前不會寫入正式資料）')+'\n'+plan.summary+'\n3 分鐘內確認或取消。',[lb2Button_('確認送出','確認 '+token),lb2Button_('取消','取消 '+token)]);
+}
+function lb2ReceiptSheet_(){
+  const ss=lb2SS_(),heads=['操作編號','時間','操作人組別','操作人','功能','摘要','結果'];
+  let sh=ss.getSheetByName(LB2_RECEIPTS_);
+  if(!sh){sh=ss.insertSheet(LB2_RECEIPTS_);sh.appendRow(heads);}
+  if(sh.getLastRow()<1||JSON.stringify(sh.getRange(1,1,1,7).getValues()[0])!==JSON.stringify(heads))lb2Fail_('LINE 操作紀錄表格式不符，請管理員確認。');
+  return sh;
+}
+function lb2Apply_(u,plan){
+  if(['請假','修改出席'].includes(plan.kind)){
+    const p={group:plan.group,name:plan.name,leaveType:plan.status};
+    if(!plan.keepReason)p.reason=plan.reason;
+    return v2SignInLocked_(p,u);
+  }
+  if(plan.kind==='加分')return handleAddBonusPoints({group:plan.group,name:plan.name,points:plan.points,reason:attendanceText_(plan.reason),admin:u.name});
+  if(plan.kind==='發布公告')return updateAnnouncement({title:attendanceText_(plan.title),content:attendanceText_(plan.content),link:'[]',visible:'Y'});
+  if(['立即開考','考試時間','關閉考試'].includes(plan.kind)){
+    let start=plan.start,end=plan.end;
+    if(plan.kind==='立即開考'){
+      const now=Date.now();
+      start=Utilities.formatDate(new Date(now),'Asia/Taipei','yyyy-MM-dd HH:mm');
+      end=Utilities.formatDate(new Date(now+plan.minutes*60000),'Asia/Taipei','yyyy-MM-dd HH:mm');
+    }
+    return handleUpdateConfig(JSON.stringify({[plan.exam]:{start,end}}));
+  }
+  lb2Fail_('不支援的功能。');
+}
+function lb2Confirm_(u,uid,token,cancel){
+  const cache=CacheService.getScriptCache(),key=lb2PendingKey_(uid);
+  const raw=cache.get(key);
+  if(!raw)lb2Fail_('確認已使用、取消或逾時。請勿重送；如不確定是否成功，先查詢正式資料。');
+  const take=JSON.parse(raw);
+  if(take.token!==token||take.binding!==u.bindingId||JSON.stringify(take.actor)!==JSON.stringify([u.group,u.name])||Date.now()-take.at>180000)lb2Fail_('確認已失效，請重新操作。');
+  if(cancel){cache.remove(key);return lb2Result_('已取消，本次未送出。');}
+  if(take.writeEnabled!==lb2Writes_()){cache.remove(key);lb2Fail_('寫入模式已變更，請重新操作，未送出。');}
+  if(!lb2Writes_()){cache.remove(key);return lb2Result_('預覽確認成功；正式寫入仍關閉，未修改資料。');}
+  // 鎖內重做權限與資料驗證，避免網站或其他管理員已修改預覽內容。
+  const fresh=lb2Plan_(u,take.parts);
+  if(JSON.stringify(fresh)!==JSON.stringify(take.plan)){cache.remove(key);lb2Fail_('資料或日期已變動，請重新查詢及確認，未送出。');}
+  const sh=lb2ReceiptSheet_();
+  if(sh.getLastRow()>1&&sh.getRange(2,1,sh.getLastRow()-1,1).createTextFinder(token).matchEntireCell(true).findNext()){
+    cache.remove(key);lb2Fail_('此操作已受理，請查詢結果，勿重複送出。');
+  }
+  // 先持久化 RECEIVED，再執行不可重複的附加寫入。發生不明錯誤時不自動重試。
+  sh.appendRow([token,new Date(),u.group,u.name,fresh.kind,attendanceText_(fresh.summary),'處理中']);
+  const row=sh.getLastRow();
+  SpreadsheetApp.flush();
+  cache.remove(key);
+  try{
+    const r=lb2Apply_(u,fresh);
+    if(!r||r.success!==true)throw Error('write not confirmed');
+    SpreadsheetApp.flush();
+    sh.getRange(row,7).setValue('成功');
+    SpreadsheetApp.flush();
+    return lb2Result_('已同步正式系統。\n'+fresh.summary+(r.unchanged?'\n出席狀態與備註未變更。':''));
+  }catch(e){
+    try{sh.getRange(row,7).setValue('待人工核對');SpreadsheetApp.flush();}catch(_){}
+    return lb2Result_('操作結果尚未確認，請先從正式網站或 LINE操作紀錄 查核，勿重複送出。');
+  }
+}
+
+function lb2GuideKey_(uid){return 'LB2_GUIDE_'+lineHash_(uid);}
+function lb2Page_(arr,page){
+  if(!/^\d{1,3}$/.test(String(page||'0')))lb2Fail_('頁碼錯誤。');
+  const index=Number(page||0),start=index*8;
+  if(index>0&&start>=arr.length)lb2Fail_('沒有更多資料。');
+  return {index,start,items:arr.slice(start,start+8),prev:index>0,next:start+8<arr.length};
+}
+function lb2Guide_(u,uid,parts){
+  const [cmd,...a]=parts, kind=a[0];
+  if(cmd==='原因'){
+    lb2Require_(u,['admin','teacher','leader']);
+    if(a.length!==1)lb2Fail_('請輸入：原因｜文字（不可再使用分隔符號）。');
+    const cache=CacheService.getScriptCache(),key=lb2GuideKey_(uid),raw=cache.get(key);
+    if(!raw)lb2Fail_('操作已逾時，請重新選擇功能。');
+    const guide=JSON.parse(raw);
+    if(guide.binding!==u.bindingId||Date.now()-guide.at>180000)lb2Fail_('操作已失效。');
+    const planParts=[guide.kind,guide.group,guide.name,guide.value,a[0]];
+    const result=lb2Preview_(u,uid,planParts);
+    cache.remove(key);return result;
+  }
+  if(!['選組','選人','選狀態','選備註'].includes(cmd))return null;
+  lb2Require_(u,['admin','teacher','leader']);
+  if(!['請假','修改出席','加分'].includes(kind))lb2Fail_('不支援的操作。');
+  if(cmd==='選組'){
+    lb2Require_(u,['admin','teacher']);
+    if(a.length>2)lb2Fail_('格式錯誤。');
+    const groups=[...new Set(lb2Users_().map(r=>String(r[0]||'').trim()).filter(v=>v&&!/[|｜]/.test(v)))];
+    const page=lb2Page_(groups,a[1]);
+    const buttons=page.items.filter(v=>v.length<=120).map(v=>lb2Button_(v.slice(0,20),'選人｜'+kind+'｜'+v+'｜0'));
+    if(page.prev)buttons.push(lb2Button_('上一頁','選組｜'+kind+'｜'+(page.index-1)));
+    if(page.next)buttons.push(lb2Button_('下一頁','選組｜'+kind+'｜'+(page.index+1)));
+    return lb2Result_('請選擇'+kind+'的組別。',buttons);
+  }
+  if(cmd==='選人'){
+    if(a.length!==3)lb2Fail_('格式錯誤。');
+    const group=lb2Group_(u,a[1]);
+    const names=lb2Users_().filter(r=>String(r[0]||'').trim()===group).map(r=>String(r[1]||'').trim()).filter(v=>v&&!/[|｜]/.test(v));
+    const page=lb2Page_(names,a[2]),make=i=>'選人｜'+kind+'｜'+group+'｜'+i;
+    const buttons=page.items.map(n=>lb2Button_(n.slice(0,20),'選狀態｜'+kind+'｜'+group+'｜'+n));
+    if(page.prev)buttons.push(lb2Button_('上一頁',make(page.index-1)));
+    if(page.next)buttons.push(lb2Button_('下一頁',make(page.index+1)));
+    if(u.roles.some(r=>['admin','teacher'].includes(r)))buttons.push(lb2Button_('其他組別','選組｜'+kind+'｜0'));
+    return lb2Result_(group+'｜'+kind+'\n請選擇組員（共 '+names.length+' 人）。\n亦可直接輸入：'+kind+'｜姓名｜'+(kind==='加分'?'分數':'狀態')+'｜原因',buttons);
+  }
+  if(a.length<3)lb2Fail_('格式錯誤。');
+  const target=lb2Target_(u,a[1],a[2]),values=kind==='請假'?LB2_STATUS_.slice(2):kind==='修改出席'?LB2_STATUS_:['5','10','20'];
+  if(cmd==='選狀態'){
+    if(a.length!==3)lb2Fail_('格式錯誤。');
+    const buttons=values.map(v=>lb2Button_(kind==='加分'?'+'+v+' 分':v,'選備註｜'+kind+'｜'+target.group+'｜'+target.name+'｜'+v));
+    return lb2Result_(target.group+' '+target.name+'\n'+(kind==='加分'?'請選擇加分分數，其他分數可使用完整指令。':'請選擇出席狀態。'),buttons);
+  }
+  if(a.length!==4||!values.includes(a[3]))lb2Fail_('選項不正確。');
+  const value=a[3];
+  CacheService.getScriptCache().put(lb2GuideKey_(uid),JSON.stringify({kind,group:target.group,name:target.name,value,binding:u.bindingId,at:Date.now()}),180);
+  const buttons=[];
+  if(kind==='修改出席')buttons.push(lb2Button_('保留原備註','原因｜保留'));
+  if(kind!=='加分')buttons.push(lb2Button_('無備註','原因｜'));
+  if(kind==='加分')buttons.push(lb2Button_('課堂回答','原因｜課堂回答'),lb2Button_('主動協助','原因｜主動協助'));
+  return lb2Result_(target.group+' '+target.name+'｜'+value+'\n請輸入「原因｜你的原因」，或使用下方選項。',buttons);
+}
+
+function lb2Read_(u,parts){
+  const [cmd,...a]=parts;
+  if(['選單','測試','測試選單','功能','我的帳號'].includes(cmd)&&a.length===0)return lb2Menu_(u);
+  if(['出席狀態','簽到'].includes(cmd)){
+    if(cmd==='簽到'&&a.length)lb2Fail_('組員簽到只能本人進行。');
+    let t={group:u.group,name:u.name};
+    if(a.length){lb2Require_(u,['admin','teacher','leader']);if(a.length>2)lb2Fail_('格式：出席狀態｜姓名，或出席狀態｜組別｜姓名。');t=lb2Target_(u,a.length===2?a[0]:u.group,a[a.length-1]);}
+    const rec=lb2Attendance_(t.group,t.name);
+    const message=t.group+' '+t.name+'\n今天 '+lb2Date_()+'\n'+lb2AttendanceText_(rec);
+    if(cmd==='簽到')return rec?lb2Result_(message+'\n已有出席紀錄，不能再次自行簽到；請聯絡組長以上人員。'):lb2Result_(message+'\n請開啟正式網站，使用原有 GPS 簽到。',[],'https://chy0205.github.io/00/');
+    return lb2Result_(message);
+  }
+  if(cmd==='組員名單'||cmd==='組別清單'){
+    lb2Require_(u,['admin','teacher','leader']);
+    const rows=lb2Users_();
+    if(cmd==='組別清單'){
+      lb2Require_(u,['admin','teacher']);
+      const groups=[...new Set(rows.map(r=>String(r[0]||'').trim()).filter(Boolean))];
+      return lb2Result_('組別清單：\n'+groups.slice(0,100).join('、')+'\n輸入：組員名單｜組別'+(groups.length>100?'\n更多組別請至網站查看。':''));
+    }
+    if(a.length>1)lb2Fail_('格式：組員名單｜組別。');
+    const group=lb2Group_(u,a[0]);
+    const names=rows.filter(r=>String(r[0]||'').trim()===group).map(r=>String(r[1]||'').trim()).filter(Boolean);
+    const message=group+'（'+names.length+' 人）\n'+names.slice(0,100).join('、')+(names.length>100?'\n完整名單請至網站查看。':'')+'\n可輸入：出席狀態｜姓名';
+    return lb2Result_(message,u.roles.some(r=>['admin','teacher'].includes(r))?[lb2Button_('組別清單','組別清單')]:[]);
+  }
+  if(cmd==='最新公告'&&a.length===0){
+    const sh=lb2SS_().getSheetByName('Bulletin');
+    const rows=sh&&sh.getLastRow()>1?sh.getRange(2,1,sh.getLastRow()-1,5).getValues():[];
+    const out=rows.reverse().filter(r=>String(r[4]||'Y').toUpperCase()!=='N').slice(0,3).map(r=>String(r[1]||'')+'\n'+String(r[2]||'').slice(0,1000));
+    return lb2Result_(out.length?out.join('\n\n────────\n\n'):'目前沒有公告。',[],'https://chy0205.github.io/00/');
+  }
+  if(cmd==='考試狀態'&&a.length===0){
+    const c=lb2Config_(),open=v4QuizWindow(c);
+    return lb2Result_('隨堂測驗：'+(open?'開放中':'未開放')+'\n'+LB2_EXAM_.filter(k=>c[k]).map(k=>k+'：'+(c[k].start||'未設定')+' ～ '+(c[k].end||'未設定')).join('\n'),[],open?'https://chy0205.github.io/00/':'');
+  }
+  return null;
+}
+function lineBotCommand_(p){
+  try{
+    const props=PropertiesService.getScriptProperties(),secret=props.getProperty('LINE_BOT_BRIDGE_SECRET')||'',allowed=props.getProperty('LINE_BOT_TEST_USER_ID')||'';
+    const uid=p.userId,ts=p.timestamp,sig=p.signature,raw=p.payload;
+    const denied={success:false,error:'LINE 身分驗證未通過'};
+    if(!/^[a-f0-9]{64}$/.test(secret)||!/^U[0-9a-f]{32}$/.test(allowed)||uid!==allowed||
+      !Number.isSafeInteger(ts)||Math.abs(Date.now()-ts)>60000||typeof sig!=='string'||!/^[a-f0-9]{64}$/.test(sig)||typeof raw!=='string'||raw.length>8000)return denied;
+    const expected=Utilities.computeHmacSha256Signature('00|lineBotCommand|'+ts+'|'+uid+'|'+raw,secret,Utilities.Charset.UTF_8).map(b=>('0'+(b&255).toString(16)).slice(-2)).join('');
+    let diff=0;for(let i=0;i<64;i++)diff|=expected.charCodeAt(i)^sig.charCodeAt(i);
+    if(diff!==0)return denied;
+    const payload=JSON.parse(raw);
+    if(!payload||typeof payload.text!=='string'||payload.text.length>3000||!Number.isSafeInteger(payload.eventTime)||Math.abs(Date.now()-payload.eventTime)>600000)return denied;
+    const text=payload.text.trim();
+    const match=/^(確認|取消) ([a-f0-9]{32})$/.exec(text);
+    if(match)return v2WithLock(()=>lb2Confirm_(lb2Actor_(uid),uid,match[2],match[1]==='取消'));
+    const parts=text.split(/[|｜]/).map(v=>v.trim()),cmd=parts[0];
+    const writeKinds=['請假','修改出席','加分','發布公告','立即開考','考試時間','關閉考試'];
+    if(writeKinds.includes(cmd)&&!(parts.length===1&&['請假','修改出席','加分','發布公告','考試時間'].includes(cmd))){
+      return v2WithLock(()=>lb2Preview_(lb2Actor_(uid),uid,parts));
+    }
+    if(['選組','選人','選狀態','選備註','原因'].includes(cmd))return v2WithLock(()=>lb2Guide_(lb2Actor_(uid),uid,parts));
+    const user=lb2Actor_(uid);
+    if(parts.length===1&&['請假','修改出席','加分','發布公告','設定考試','考試時間'].includes(cmd)){
+      lb2Require_(user,['發布公告','設定考試','考試時間'].includes(cmd)?['admin','teacher']:['admin','teacher','leader']);
+      if(['請假','修改出席','加分'].includes(cmd)){
+        return lb2Guide_(user,uid,['選人',cmd,user.group,'0']);
+      }
+      return lb2Help_(user,cmd);
+    }
+    return lb2Read_(user,parts)||lb2Result_('請輸入「選單」查看可用功能。');
+  }catch(e){return e&&e.lb2Safe?lb2Result_(e.message):{success:false,error:'暫時無法完成操作，請稍後查詢正式資料。'};}
+}
+// 請在指定測試者完成唯讀/預覽測試後才由 Apps Script 擁有者手動執行。
+function enableLineBotPilotWrites(){PropertiesService.getScriptProperties().setProperty('LINE_BOT_WRITE_ENABLED','true');}
+function disableLineBotPilotWrites(){PropertiesService.getScriptProperties().deleteProperty('LINE_BOT_WRITE_ENABLED');}
