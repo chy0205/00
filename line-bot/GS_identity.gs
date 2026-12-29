@@ -103,7 +103,20 @@ function lb2QuizDate_(value){
 }
 function lb2Users_(){
   const ss=lb2SS_();
-  return v3UsersEnabled()?v3AllUsers():v2UsersSheet(ss).getDataRange().getValues().slice(1);
+  const rows=v3UsersEnabled()?v3AllUsers():v2UsersSheet(ss).getDataRange().getValues().slice(1);
+  // Script Properties enumeration has no guaranteed order. Deduplicate by existing account identity, then sort before pagination.
+  const unique=new Map();
+  for(const r of rows){
+    if(!Array.isArray(r))continue;
+    const group=String(r[0]||'').trim(),name=String(r[1]||'').trim();
+    if(!group||!name||group==='組別')continue;
+    const key=JSON.stringify([group,name]);
+    if(!unique.has(key))unique.set(key,r);
+  }
+  const cmp=(a,b)=>a<b?-1:a>b?1:0;
+  return Array.from(unique.values()).sort((a,b)=>
+    cmp(String(a[0]).trim(),String(b[0]).trim())||
+    cmp(String(a[1]).trim(),String(b[1]).trim()));
 }
 function lb2Menu_(u){
   const labels=['我的帳號','出席狀態','簽到','最新公告','考試狀態'];
