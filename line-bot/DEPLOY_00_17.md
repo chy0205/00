@@ -18,3 +18,11 @@
 輸入 切換系統 → 00，驗證原有功能。若回到舊 Worker，先讓試點帳號切回 00，再關閉 LINE_17_ENABLED，避免使用者把 17 報告誤送至 00。
 ## 5. 恢復
 若 17 有問題，先在 LINE 切回 00，再把 LINE_17_ENABLED 改回 false；可部署 line-chat-v2 的原 worker.js。原 00 GS 沒有任何變更。
+
+## r2：十七期公開使用（另行啟用，預設關閉）
+- 17 專案更新 GS_identity_17.gs 至 17-public-r2，重新部署既有 Web App。主程式 GS_V2 不需再更新。
+- 更新同一 Worker 的 worker-multi.js 至 public r2。保留 D1、既有密鑰及 LINE_17_ENABLED=true。
+- 新增文字變數 LINE_17_PUBLIC_ENABLED，先設 false，部署後確認試點及 00 仍正常。
+- 在 17 GS 執行 enableLineBotPublicRead，然後 Cloudflare 設 LINE_17_PUBLIC_ENABLED=true。其他人可切換，需在 17 網站獨立綁定；GS 依原角色驗權。公開寫入仍關閉。
+- 確認其他人的正式帳號及預覽後，再於 17 GS 執行 enableLineBotPublicWrites。disableLineBotPublicWrites 可暫停多人寫入，試點寫入不變。disableLineBotPublic 停止多人存取。
+- 若停用 LINE_17_PUBLIC_ENABLED，原本停在 17 的其他使用者不會自動回 00，需明確按切回 00；避免誤寫。D1 查詢錯誤時拒絕轉送指令，不默認切回其他平台。勿刪除 LINE_ROUTES 繫結。此版本不能直接用舊 r1 Worker 取代，除非所有 17 使用者已先切回 00。
