@@ -8,22 +8,50 @@ const GS="https://script.google.com/macros/s/AKfycbwedFl24sNWaDIEJkJ5AHVkbw6yQTw
 const COMMANDS=new Set(["選單","測試","測試選單","功能","我的帳號","出席狀態","簽到","組員名單","組別清單","最新公告","考試狀態","請假","修改出席","加分","發布公告","設定考試","立即開考","考試時間","關閉考試","選組","選人","選狀態","選備註","原因"]);
 const TEST_ALIASES={"測試簽到":"簽到","測試請假":"請假","測試修改出席":"修改出席","測試加分":"加分"};
 const WEBSITE="https://chy0205.github.io/00/";
-const PLATFORMS=Object.freeze({"00":{name:"00 平台",gs:GS,site:WEBSITE},"17":{name:"崇華十七期",gs:"https://script.google.com/macros/s/AKfycbzfMs_aayDbZLM3ZpGHofVkb17WuHXf8easyIdBx1JHd7zioTIlNF0mNuT6OpxzKdBk6g/exec",site:"https://chy0205.github.io/0116-17/"}});
-const can17=(event,env)=>env.LINE_17_ENABLED==="true"&&(event.source.userId===env.LINE_TEST_USER_ID||env.LINE_17_PUBLIC_ENABLED==="true");
+const PLATFORMS=Object.freeze({
+  "00":{name:"00 平台",gs:GS,site:WEBSITE,secret:"LINE_BOT_BRIDGE_SECRET"},
+  "16":{name:"崇華十六期",gs:"https://script.google.com/macros/s/AKfycbx5y9O6ZDMobGdY7qkgFDqvE6qT9ZEN4PSv0SzkIrUR3mTxKs6OLsri0w9GNT_RH_ys4A/exec",site:"https://chy0205.github.io/0116-16/",secret:"LINE_16_BRIDGE_SECRET"},
+  "17":{name:"崇華十七期",gs:"https://script.google.com/macros/s/AKfycbzfMs_aayDbZLM3ZpGHofVkb17WuHXf8easyIdBx1JHd7zioTIlNF0mNuT6OpxzKdBk6g/exec",site:"https://chy0205.github.io/0116-17/",secret:"LINE_17_BRIDGE_SECRET"}
+});
+const knownPlatform=p=>Object.prototype.hasOwnProperty.call(PLATFORMS,p);
+const canPlatform=(event,env,p)=>{
+  if(!knownPlatform(p))return false;
+  const tester=event.source.userId===env.LINE_TEST_USER_ID;
+  return p==="00"?(tester||env.LINE_BOT_PUBLIC_ENABLED==="true"):
+    env["LINE_"+p+"_ENABLED"]==="true"&&(tester||env["LINE_"+p+"_PUBLIC_ENABLED"]==="true");
+};
+const available=(event,env)=>["00","16","17"].filter(p=>canPlatform(event,env,p));
 const routeKey=async uid=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(uid))),b=>b.toString(16).padStart(2,"0")).join("");
-async function activePlatform(event,env){
-  if(!env.LINE_ROUTES){if(env.LINE_17_ENABLED==="true"||env.LINE_17_PUBLIC_ENABLED==="true")throw Error("route database unavailable");return "00";}
-  const row=await env.LINE_ROUTES.prepare("SELECT platform FROM line_routes WHERE user_key = ?").bind(await routeKey(event.source.userId)).first();
-  if(!row)return "00";
-  if(!Object.prototype.hasOwnProperty.call(PLATFORMS,row.platform))throw Error("invalid platform");
-  return row.platform;
+async function getRoute(event,env){
+  if(!env.LINE_ROUTES)throw Error("route database unavailable");
+  const row=await env.LINE_ROUTES.prepare("SELECT platform, switchable FROM line_routes_v2 WHERE user_key = ?").bind(await routeKey(event.source.userId)).first();
+  if(row&&!knownPlatform(row.platform))throw Error("invalid platform");
+  return row||null;
 }
-async function setPlatform(event,env,platform){
-  if(!Object.prototype.hasOwnProperty.call(PLATFORMS,platform)||!env.LINE_ROUTES||(platform==="17"&&!can17(event,env)))throw Error("route unavailable");
-  await env.LINE_ROUTES.prepare("INSERT INTO line_routes(user_key,platform) VALUES (?,?) ON CONFLICT(user_key) DO UPDATE SET platform=excluded.platform").bind(await routeKey(event.source.userId),platform).run();
+async function activePlatform(event,env){return (await getRoute(event,env))?.platform||null;}
+async function setPlatform(event,env,platform,switchable=true){
+  if(!canPlatform(event,env,platform)||!env.LINE_ROUTES)throw Error("route unavailable");
+  await env.LINE_ROUTES.prepare("INSERT INTO line_routes_v2(user_key,platform,switchable) VALUES (?,?,?) ON CONFLICT(user_key) DO UPDATE SET platform=excluded.platform,switchable=excluded.switchable").bind(await routeKey(event.source.userId),platform,switchable?1:0).run();
 }
-function platformMenu(current){
-  return result("目前系統："+PLATFORMS[current].name+"\n請選擇要使用的系統。",[{label:"00 平台",text:"切換00"},{label:"崇華十七期",text:"切換17"}]);
+function platformMenu(current,choices,message){
+  return result(message||(current?"目前系統："+PLATFORMS[current].name+"\n請選擇要使用的系統。":"歡迎使用崇華整合管理系統，請選擇您的班期。"),choices.map(p=>({label:PLATFORMS[p].name,text:"切換"+p})),"",null,false);
+}
+async function probeBinding(event,env,platform){
+  try{
+    const secret=env[PLATFORMS[platform].secret]||"";
+    if(!/^[a-f0-9]{64}$/.test(secret))return null;
+    const userId=event.source.userId,timestamp=Date.now();
+    const key=await crypto.subtle.importKey("raw",encoder.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+    const mac=await crypto.subtle.sign("HMAC",key,encoder.encode(platform+"|lineBotIdentity|"+timestamp+"|"+userId));
+    const signature=Array.from(new Uint8Array(mac),b=>b.toString(16).padStart(2,"0")).join("");
+    const resp=await fetch(PLATFORMS[platform].gs,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"lineBotIdentity",userId,timestamp,signature}),signal:AbortSignal.timeout(9000)});
+    if(!resp.ok)return null;
+    const r=await resp.json();return r.success===true&&typeof r.bound==="boolean"?r.bound:null;
+  }catch{return null;}
+}
+async function bindingChoices(event,env,choices){
+  const states=await Promise.all(choices.map(p=>probeBinding(event,env,p)));
+  return {bound:choices.filter((p,i)=>states[i]===true),unknown:states.some(s=>s===null)};
 }
 const quick=(label,text)=>({type:"action",action:{type:"message",label,text}});
 const GREEN="#28684F";
@@ -33,22 +61,22 @@ function cardButton(label,action,{primary=false,neutral=false}={}){
     paddingAll:"14px",cornerRadius:"12px",backgroundColor:primary?GREEN:neutral?"#EEF1EF":"#E6F2E9",
     action,contents:[{type:"text",text:label,weight:"bold",size:"lg",color:primary?"#FFFFFF":neutral?"#35463D":GREEN,align:"center",wrap:true}]};
 }
-function isConfirm(b){return /^(?:(?:00|17)｜)?(?:確認|確認作業|確認設定作業) [a-f0-9]{32}$/.test(b.text)}
-function isNavigation(b){return /^(?:(?:00|17)｜)?選單$/.test(b.text)||/^(?:(?:00|17)｜)?取消 [a-f0-9]{32}$/.test(b.text)||["上一頁","下一頁","其他組別","返回上一步","取消","切換系統"].includes(b.label)}
+function isConfirm(b){return /^(?:(?:00|16|17)｜)?(?:確認|確認作業|確認設定作業) [a-f0-9]{32}$/.test(b.text)}
+function isNavigation(b){return /^(?:(?:00|16|17)｜)?選單$/.test(b.text)||/^(?:(?:00|16|17)｜)?取消 [a-f0-9]{32}$/.test(b.text)||["上一頁","下一頁","其他組別","返回上一步","取消","切換系統"].includes(b.label)}
 function singleRow(b){return isConfirm(b)||isNavigation(b)||b.label.length>7;}
 function result(message,buttons=[],url="",platform="00",switchable=false){
-  const safe=buttons.filter(b=>b&&typeof b.label==="string"&&typeof b.text==="string"&&b.label.length>0&&b.label.length<=20&&b.text.length>0&&b.text.length<=(switchable?297:300)).slice(0,14).map(b=>({...b,text:switchable?platform+"｜"+b.text:b.text}));
+  const safe=buttons.filter(b=>b&&typeof b.label==="string"&&typeof b.text==="string"&&b.label.length>0&&b.label.length<=20&&b.text.length>0&&b.text.length<=(platform?297:300)).slice(0,14).map(b=>({...b,text:platform?platform+"｜"+b.text:b.text}));
   if(switchable)safe.push({label:"切換系統",text:"切換系統"});
-  if(!safe.some(b=>b.text==="選單"||b.text===platform+"｜選單"))safe.push({label:"返回選單",text:switchable?platform+"｜選單":"選單"});
+  if(platform&&!safe.some(b=>b.text==="選單"||b.text===platform+"｜選單"))safe.push({label:"返回選單",text:platform+"｜選單"});
   const actual=((switchable?"目前系統："+PLATFORMS[platform].name+"\n":"")+String(message)).slice(0,4800)||"請選擇功能。";
-  const site=PLATFORMS[platform].site;
-  const hasSite=url===site;
+  const site=platform?PLATFORMS[platform].site:null;
+  const hasSite=!!site&&url===site;
   const tail=hasSite?"\n\n正式網站："+site:"";
   const fallback={type:"text",text:actual+tail,quickReply:{items:safe.map(b=>quick(b.label,b.text)).slice(0,13)}};
   const navigation=[],normal=[];
   for(const b of safe)(isNavigation(b)?navigation:normal).push(b);
   const contents=[];
-  const make=b=>cardButton(b.label,{type:"message",label:b.label,text:b.text},{primary:isConfirm(b)||b.text==="簽到",neutral:isNavigation(b)});
+  const make=b=>cardButton(b.label,{type:"message",label:b.label,text:b.text},{primary:isConfirm(b)||/(?:^|｜)簽到$/.test(b.text),neutral:isNavigation(b)});
   for(let i=0;i<normal.length;){
     const b=normal[i++];
     if(singleRow(b)||i===normal.length||singleRow(normal[i])){contents.push(make(b));continue;}
@@ -80,7 +108,7 @@ async function verifySignature(secret,signature,raw){
   }catch{return false;}
 }
 async function bridgeRequest(event,env,text,platform,extra={},timeout=18000){
-  const secret=(platform==="17"?env.LINE_17_BRIDGE_SECRET:env.LINE_BOT_BRIDGE_SECRET)||"";
+  const secret=env[PLATFORMS[platform].secret]||"";
   if(!/^[a-f0-9]{64}$/.test(secret))throw Error("not configured");
   const userId=event.source.userId,timestamp=Date.now();
   const payload=JSON.stringify({text,eventTime:event.timestamp,...extra});
@@ -99,7 +127,7 @@ function renderResponse(r,platform,switchable){
   return result(r.message,r.buttons,r.url,platform,switchable);
 }
 async function commandReply(event,env,text,platform="00",switchable=false){
-  const secret=(platform==="17"?env.LINE_17_BRIDGE_SECRET:env.LINE_BOT_BRIDGE_SECRET)||"";
+  const secret=env[PLATFORMS[platform].secret]||"";
   if(!/^[a-f0-9]{64}$/.test(secret))return result("正式帳號驗證尚未設定。",[],"",platform,switchable);
   try{return renderResponse(await bridgeRequest(event,env,text,platform),platform,switchable);}
   catch{return result(/^(確認|確認作業|確認設定作業) /.test(text)?"本次操作結果尚未確認，請先查詢正式網站，勿重複送出。":"暫時無法完成操作，請稍後再試。",[],"",platform,switchable);}
@@ -136,49 +164,63 @@ async function mediaReply(event,env,platform,switchable){
   }catch{return say(uploading?"附件處理結果尚未確認，請輸入「交作業」核對，勿重複傳送。":"附件暫時無法讀取，未送往作業後端。");}
 }
 async function handleEvent(event,env){
-  if(event?.source?.type!=="user"||(!ID.test(event.source.userId||"")||(event.source.userId!==env.LINE_TEST_USER_ID&&env.LINE_BOT_PUBLIC_ENABLED!=="true"&&!can17(event,env)))||event.mode==="standby"||typeof event.replyToken!=="string"||!event.replyToken||!Number.isSafeInteger(event.timestamp))return;
-  let reply,platform="00",switchable=can17(event,env);
+  if(event?.source?.type!=="user"||!ID.test(event.source.userId||"")||event.mode==="standby"||typeof event.replyToken!=="string"||!event.replyToken||!Number.isSafeInteger(event.timestamp))return;
+  const choices=available(event,env);if(!choices.length)return;
+  let reply,platform=null,switchable=false;
   try{
-    platform=await activePlatform(event,env);
-    if(platform==="17"&&!switchable){
-      if(event.type==="message"&&event.message?.type==="text"&&event.message.text.trim()==="切換00"){
-        await setPlatform(event,env,"00");platform="00";reply=await commandReply(event,env,"選單","00",false);
-      }else reply=result("十七期目前暫停使用，為避免誤寫，本次指令未送出。請選擇切回 00。",[{label:"切回 00",text:"切換00"}]);
-    }else
-    if(event.type==="follow"){reply=await commandReply(event,env,"選單",platform,switchable);}
-    else if(event.type==="message"&&event.message?.type==="location"){
+    const row=await getRoute(event,env);platform=row?.platform||null;
+    switchable=choices.length>1&&row?.switchable!==0;
+    let text=event.type==="message"&&event.message?.type==="text"?event.message.text.trim():"";
+    if(Object.prototype.hasOwnProperty.call(TEST_ALIASES,text))text=TEST_ALIASES[text];
+    const tagged=/^(00|16|17)[｜|]([\s\S]+)$/.exec(text);
+    const select=/^切換(00|16|17)$/.exec(text);
+    const chooser=["切換系統","平台選單","選擇系統"].includes(text);
+    const entry=event.type==="follow"||["選單","功能","測試","測試選單"].includes(text)||tagged?.[2]==="選單";
+    if(select){
+      const next=select[1];
+      if(!choices.includes(next)||!/^[a-f0-9]{64}$/.test(env[PLATFORMS[next].secret]||"")){
+        reply=platformMenu(platform,choices,"此平台尚未開放或完成連線設定，原平台未變更。");
+      }else{
+        const found=await bindingChoices(event,env,choices);
+        switchable=choices.length>1&&(found.unknown||found.bound.length!==1||found.bound[0]!==next);
+        await setPlatform(event,env,next,switchable);platform=next;
+        reply=await commandReply(event,env,"選單",platform,switchable);
+      }
+    }else if(chooser){
+      reply=platformMenu(platform,choices);
+    }else if(tagged&&tagged[1]!==platform){
+      reply=platformMenu(platform,choices,"此按鈕屬於其他班期；本次未送出，請先選擇正確班期。");
+    }else if(!platform){
+      if(entry){
+        const found=await bindingChoices(event,env,choices);
+        if(found.bound.length===1&&!found.unknown){
+          platform=found.bound[0];switchable=false;await setPlatform(event,env,platform,false);
+          reply=await commandReply(event,env,"選單",platform,false);
+        }else{
+          reply=platformMenu(null,found.bound.length&&!found.unknown?found.bound:choices,
+            found.bound.length>1&&!found.unknown?"已找到多個已綁定平台，請選擇。":undefined);
+        }
+      }else reply=platformMenu(null,choices,"請先選擇班期，本次指令未送出。");
+    }else if(!choices.includes(platform)){
+      reply=platformMenu(platform,choices,"目前班期暫停使用，本次未轉送，請選擇其他班期。");
+    }else if(entry){
+      if(!tagged||event.type==="follow"){
+        const found=await bindingChoices(event,env,choices);
+        switchable=choices.length>1&&(found.unknown||found.bound.length!==1||found.bound[0]!==platform);
+        await setPlatform(event,env,platform,switchable);
+      }
+      reply=await commandReply(event,env,"選單",platform,switchable);
+    }else if(event.type==="message"&&event.message?.type==="location"){
       reply=result("LINE 位置可手動選擇，不作為正式簽到憑證。請點選簽到，沿用網站 GPS 驗證。",[{label:"簽到",text:"簽到"}],"",platform,switchable);
     }else if(event.type==="message"&&["image","file"].includes(event.message?.type)){
       reply=await mediaReply(event,env,platform,switchable);
-    }else if(event.type==="message"&&event.message?.type==="text"){
-      let text=event.message.text.trim();
-      if(Object.prototype.hasOwnProperty.call(TEST_ALIASES,text))text=TEST_ALIASES[text];
-      if(!text)return;
-      const tagged=/^(00|17)｜([\s\S]+)$/.exec(text);
-      if(tagged&&(!switchable||tagged[1]!==platform)){
-        reply=result("這是其他系統的操作按鈕，請先切換至正確系統再重新操作。",[],"",platform,switchable);
-      }else if(switchable&&["切換系統","平台選單","選擇系統"].includes(text)){
-        reply=platformMenu(platform);
-      }else if(switchable&&["切換00","切換17"].includes(text)){
-        const next=text.slice(2);
-        if(next==="17"&&!/^[a-f0-9]{64}$/.test(env.LINE_17_BRIDGE_SECRET||"")){
-          reply=result("十七期尚未設定連線密鑰，目前系統未變更。",[],"",platform,switchable);
-        }else{
-          await setPlatform(event,env,next);
-          platform=next;
-          reply=await commandReply(event,env,"選單",platform,switchable);
-        }
-      }else if(!switchable&&["切換系統","平台選單","選擇系統","切換00","切換17"].includes(text)){
-        reply=result("其他期別目前尚未開放，仍使用 00 平台。");
-      }else{
-        if(tagged)text=tagged[2];
-        if(text.length>3000)reply=result("訊息太長，請縮短後重試。",[],"",platform,switchable);
-        else reply=await commandReply(event,env,text,platform,switchable);
-      }
+    }else if(text){
+      if(tagged)text=tagged[2];
+      if(text.length>3000)reply=result("訊息太長，請縮短後重試。",[],"",platform,switchable);
+      else reply=await commandReply(event,env,text,platform,switchable);
     }else return;
   }catch{
-    // Never silently default to 00 if active routing failed; a report may belong to 17.
-    reply=result("目前無法確認使用中的平台，未將本次指令轉送。請稍後重試或聯絡管理員。");
+    reply=result("目前無法確認使用中的平台，未將本次指令轉送。請稍後重試或聯絡管理員。",[],"",null,false);
   }
   if(!reply)return;
   try{
@@ -194,7 +236,7 @@ export default {
   async fetch(request,env,ctx){
     const path=new URL(request.url).pathname;
     const response=(text,status=200)=>new Response(text,{status,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
-    if(request.method==="GET"&&path==="/")return response("Chung Hua LINE multi-platform 00/17 homework management pilot r1");
+    if(request.method==="GET"&&path==="/")return response("Chung Hua LINE multi-platform 00/16/17 routing r1");
     if(path!=="/webhook")return response("Not found",404);
     if(request.method!=="POST")return response("Method not allowed",405);
     if(!env.LINE_CHANNEL_SECRET||!env.LINE_CHANNEL_ACCESS_TOKEN||!ID.test(env.LINE_TEST_USER_ID||""))return response("Not configured",503);
