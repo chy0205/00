@@ -206,6 +206,9 @@ async function handleEvent(event,env){
     }else if(entry){
       if(!tagged||event.type==="follow"){
         const found=await bindingChoices(event,env,choices);
+        // Only a fresh untagged menu/follow may auto-correct a stale unbound route.
+        // Never redirect an existing tagged button, media, or write command.
+        if(!found.unknown&&found.bound.length===1&&!found.bound.includes(platform))platform=found.bound[0];
         switchable=choices.length>1&&(found.unknown||found.bound.length!==1||found.bound[0]!==platform);
         await setPlatform(event,env,platform,switchable);
       }
