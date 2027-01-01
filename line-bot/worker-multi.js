@@ -64,15 +64,34 @@ function cardButton(label,action,{primary=false,neutral=false}={}){
 function isConfirm(b){return /^(?:(?:00|16|17)｜)?(?:確認|確認作業|確認設定作業) [a-f0-9]{32}$/.test(b.text)}
 function isNavigation(b){return /^(?:(?:00|16|17)｜)?選單$/.test(b.text)||/^(?:(?:00|16|17)｜)?取消 [a-f0-9]{32}$/.test(b.text)||["上一頁","下一頁","其他組別","返回上一步","取消","切換系統"].includes(b.label)}
 function singleRow(b){return isConfirm(b)||isNavigation(b)||b.label.length>7;}
-function result(message,buttons=[],url="",platform="00",switchable=false){
-  const safe=buttons.filter(b=>b&&typeof b.label==="string"&&typeof b.text==="string"&&b.label.length>0&&b.label.length<=20&&b.text.length>0&&b.text.length<=(platform?297:300)).slice(0,14).map(b=>({...b,text:platform?platform+"｜"+b.text:b.text}));
+// Native Flex bar charts: no external image service or disclosure of spreadsheet data.
+function chartComponents(chart){
+  if(!Array.isArray(chart)||chart.length>6)return [];
+  const palette={green:"#16805C",amber:"#E9B34F",blue:"#72A8D5",red:"#B34A4A",gray:"#DCE4DF"};
+  const out=[];
+  for(const row of chart){
+    if(!row||typeof row.label!=="string"||typeof row.detail!=="string"||!Array.isArray(row.segments)||row.segments.length>5)return [];
+    if(row.segments.some(s=>!s||typeof s.value!=="number"||!Number.isFinite(s.value)||s.value<0||!Object.hasOwn(palette,s.color)))return [];
+    const total=row.segments.reduce((sum,s)=>sum+s.value,0);
+    if(!Number.isFinite(total))return [];
+    const bars=total>0?row.segments.filter(s=>s.value>0).map(s=>({type:"box",layout:"vertical",flex:Math.max(1,Math.round(100*s.value/total)),height:"12px",backgroundColor:palette[s.color],contents:[]})):[{type:"box",layout:"vertical",flex:1,height:"12px",backgroundColor:palette.gray,contents:[]}];
+    out.push({type:"box",layout:"vertical",spacing:"xs",margin:"md",contents:[
+      {type:"text",text:row.label.slice(0,100)||"統計",weight:"bold",wrap:true,color:"#25382D",size:"md"},
+      {type:"box",layout:"horizontal",height:"12px",spacing:"none",cornerRadius:"5px",contents:bars},
+      {type:"text",text:row.detail.slice(0,180)||"無資料",size:"sm",wrap:true,color:"#35463D"}
+    ]});
+  }
+  return out;
+}
+function result(message,buttons=[],url="",platform="00",switchable=false,chart=null,chartTitle=""){
+  const safe=buttons.filter(b=>b&&typeof b.label==="string"&&typeof b.text==="string"&&b.label.length>0&&b.label.length<=20&&b.text.length>0&&b.text.length<=(platform?297:300)).slice(0,16).map(b=>({...b,text:platform?platform+"｜"+b.text:b.text}));
   if(switchable)safe.push({label:"切換系統",text:"切換系統"});
   if(platform&&!safe.some(b=>b.text==="選單"||b.text===platform+"｜選單"))safe.push({label:"返回選單",text:platform+"｜選單"});
   const actual=((switchable?"目前系統："+PLATFORMS[platform].name+"\n":"")+String(message)).slice(0,4800)||"請選擇功能。";
   const site=platform?PLATFORMS[platform].site:null;
   const hasSite=!!site&&url===site;
   const tail=hasSite?"\n\n正式網站："+site:"";
-  const fallback={type:"text",text:actual+tail,quickReply:{items:safe.map(b=>quick(b.label,b.text)).slice(0,13)}};
+  const fallback={type:"text",text:(actual+tail+(safe.length>13?"\n可直接輸入："+safe.map(b=>b.text).filter(t=>!t.includes("確認 ")&&!t.includes("取消 ")).join("、"):"")).slice(0,5000),quickReply:{items:safe.map(b=>quick(b.label,b.text)).slice(0,13)}};
   const navigation=[],normal=[];
   for(const b of safe)(isNavigation(b)?navigation:normal).push(b);
   const contents=[];
@@ -90,10 +109,12 @@ function result(message,buttons=[],url="",platform="00",switchable=false){
     }else contents.push(make(b));
   }
   // Keep lengthy announcements/list text in a standard LINE text message so paragraphs/links are retained.
-  const isLong=actual.length>700||actual.split("\n").length>16;
+  const visual=chartComponents(chart);
+  const isLong=!visual.length&&(actual.length>700||actual.split("\n").length>16);
   const body=[{type:"text",text:"崇華整合管理系統",size:"lg",weight:"bold",color:GREEN,wrap:true},
     {type:"separator",margin:"md"}];
-  if(!isLong)body.push({type:"text",text:actual,wrap:true,size:"md",color:"#25382D",margin:"md"});
+  if(!isLong)body.push({type:"text",text:visual.length&&typeof chartTitle==="string"&&chartTitle?((switchable?"目前系統："+PLATFORMS[platform].name+"\n":"")+chartTitle).slice(0,700):actual,wrap:true,size:"md",color:"#25382D",margin:"md"});
+  if(visual.length)body.push(...visual);
   body.push({type:"box",layout:"vertical",spacing:"md",margin:"lg",contents});
   const alt=(actual.slice(0,260)+(hasSite?"\n"+site:"")+"\n操作："+safe.map(b=>b.label).join("、")).slice(0,400);
   const flex={type:"flex",altText:alt,contents:{type:"bubble",size:"giga",body:{type:"box",layout:"vertical",paddingAll:"16px",backgroundColor:"#F3F8F4",contents:body}}};
@@ -124,7 +145,7 @@ async function bridgeRequest(event,env,text,platform,extra={},timeout=18000){
 function renderResponse(r,platform,switchable){
   if(r.silent===true)return null;
   if(typeof r.message!=="string"||!Array.isArray(r.buttons))throw Error("command format");
-  return result(r.message,r.buttons,r.url,platform,switchable);
+  return result(r.message,r.buttons,r.url,platform,switchable,r.chart,r.chartTitle);
 }
 async function commandReply(event,env,text,platform="00",switchable=false){
   const secret=env[PLATFORMS[platform].secret]||"";
