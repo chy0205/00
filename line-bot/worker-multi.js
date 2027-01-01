@@ -142,6 +142,61 @@ async function bridgeRequest(event,env,text,platform,extra={},timeout=18000){
   if(r.success!==true)throw Error("command");
   return r;
 }
+
+async function imageTable(env){
+  if(!env.LINE_ROUTES)throw Error("image database unavailable");
+  await env.LINE_ROUTES.prepare("CREATE TABLE IF NOT EXISTS line_reply_images_v1 (id TEXT PRIMARY KEY, mime TEXT NOT NULL, data TEXT NOT NULL, expires INTEGER NOT NULL)").run();
+}
+async function imageMessage(img,env,origin){
+  if(!img||typeof img!=="object")return null;
+  if(typeof img.url==="string"){
+    const u=new URL(img.url);
+    if(u.protocol!=="https:"||u.username||u.password||img.url.length>2000)return null;
+    return {type:"image",originalContentUrl:img.url,previewImageUrl:img.url};
+  }
+  if(!["image/jpeg","image/png"].includes(img.mime)||typeof img.data!=="string"||img.data.length>1333340||!/^[A-Za-z0-9+/]+={0,2}$/.test(img.data))return null;
+  const bytes=atob(img.data);
+  if(img.mime==="image/jpeg"&&(bytes.charCodeAt(0)!==255||bytes.charCodeAt(1)!==216))return null;
+  if(img.mime==="image/png"&&bytes.slice(0,8)!=="\x89PNG\r\n\x1a\n")return null;
+  if(!origin||new URL(origin).protocol!=="https:")return null;
+  await imageTable(env);
+  const now=Date.now(),id=crypto.randomUUID().replace(/-/g,"")+crypto.randomUUID().replace(/-/g,"");
+  await env.LINE_ROUTES.prepare("DELETE FROM line_reply_images_v1 WHERE expires < ?").bind(now).run();
+  await env.LINE_ROUTES.prepare("INSERT INTO line_reply_images_v1(id,mime,data,expires) VALUES(?,?,?,?)").bind(id,img.mime,img.data,now+86400000).run();
+  const url=origin+"/line-image/"+id+(img.mime==="image/jpeg"?".jpg":".png");
+  return {type:"image",originalContentUrl:url,previewImageUrl:url};
+}
+async function serveReplyImage(path,env){
+  const m=/^\/line-image\/([a-f0-9]{64})\.(jpg|png)$/.exec(path);
+  if(!m)return new Response("Not found",{status:404});
+  try{
+    const row=await env.LINE_ROUTES.prepare("SELECT mime,data FROM line_reply_images_v1 WHERE id=? AND expires>?").bind(m[1],Date.now()).first();
+    if(!row||row.mime!==(m[2]==="jpg"?"image/jpeg":"image/png"))return new Response("Not found",{status:404});
+    return new Response(Uint8Array.from(atob(row.data),c=>c.charCodeAt(0)),{headers:{"Content-Type":row.mime,"Cache-Control":"private, max-age=300","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"}});
+  }catch{return new Response("Not found",{status:404});}
+}
+async function renderRichResponse(r,platform,switchable,env,origin){
+  const base=renderResponse(r,platform,switchable);
+  if(!base)return base;
+  if(r.bonusJpeg){
+    try{
+      const image=await imageMessage(r.bonusJpeg,env,origin);
+      if(image)return {messages:[image],fallback:base.fallback};
+    }catch{}
+    return base;
+  }
+  if(Array.isArray(r.announcementLinks)){
+    const links=r.announcementLinks.slice(0,2).map(String).join("\n\n");
+    const text=links?{type:"text",text:("公告附件\n"+links).slice(0,5000)}:null;
+    const images=[];
+    for(const img of (r.announcementImages||[]).slice(0,2)){
+      try{const m=await imageMessage(img,env,origin);if(m)images.push(m);}catch{}
+    }
+    return {messages:[...base.messages,...(text?[text]:[]),...images].slice(0,5),fallback:[...base.fallback,...(text?[text]:[])]};
+  }
+  return base;
+}
+
 function renderResponse(r,platform,switchable){
   if(r.silent===true)return null;
   if(typeof r.message!=="string"||!Array.isArray(r.buttons))throw Error("command format");
@@ -150,7 +205,7 @@ function renderResponse(r,platform,switchable){
 async function commandReply(event,env,text,platform="00",switchable=false){
   const secret=env[PLATFORMS[platform].secret]||"";
   if(!/^[a-f0-9]{64}$/.test(secret))return result("正式帳號驗證尚未設定。",[],"",platform,switchable);
-  try{return renderResponse(await bridgeRequest(event,env,text,platform),platform,switchable);}
+  try{return await renderRichResponse(await bridgeRequest(event,env,text,platform),platform,switchable,env,event.__imageOrigin);}
   catch{return result(/^(確認|確認作業|確認設定作業) /.test(text)?"本次操作結果尚未確認，請先查詢正式網站，勿重複送出。":"暫時無法完成操作，請稍後再試。",[],"",platform,switchable);}
 }
 const HW_MAX_BYTES=5*1024*1024;
@@ -261,6 +316,7 @@ export default {
     const path=new URL(request.url).pathname;
     const response=(text,status=200)=>new Response(text,{status,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
     if(request.method==="GET"&&path==="/")return response("Chung Hua LINE multi-platform 00/16/17 routing r1");
+    if(request.method==='GET'&&path.startsWith('/line-image/'))return serveReplyImage(path,env);
     if(path!=="/webhook")return response("Not found",404);
     if(request.method!=="POST")return response("Method not allowed",405);
     if(!env.LINE_CHANNEL_SECRET||!env.LINE_CHANNEL_ACCESS_TOKEN||!ID.test(env.LINE_TEST_USER_ID||""))return response("Not configured",503);
@@ -273,6 +329,7 @@ export default {
     if(data.events.length){
       const chains=new Map();
       for(const event of data.events){
+        event.__imageOrigin=new URL(request.url).origin;
         const key=event?.source?.userId||"";
         const prior=chains.get(key)||Promise.resolve();
         chains.set(key,prior.catch(()=>{}).then(()=>handleEvent(event,env)));
