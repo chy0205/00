@@ -133,8 +133,9 @@ async function bridgeRequest(event,env,text,platform,extra={},timeout=18000){
   if(!/^[a-f0-9]{64}$/.test(secret))throw Error("not configured");
   const userId=event.source.userId,timestamp=Date.now();
   const payload=JSON.stringify({text,eventTime:event.timestamp,...extra});
+  const domain=extra.groupId?"lineBotGroupCommand":"lineBotCommand";
   const key=await crypto.subtle.importKey("raw",encoder.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
-  const mac=await crypto.subtle.sign("HMAC",key,encoder.encode(platform+"|lineBotCommand|"+timestamp+"|"+userId+"|"+payload));
+  const mac=await crypto.subtle.sign("HMAC",key,encoder.encode(platform+"|"+domain+"|"+timestamp+"|"+userId+"|"+payload));
   const signature=Array.from(new Uint8Array(mac),b=>b.toString(16).padStart(2,"0")).join("");
   const response=await fetch(PLATFORMS[platform].gs,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"lineBotCommand",userId,timestamp,signature,payload}),signal:AbortSignal.timeout(timeout)});
   if(!response.ok)throw Error("http");
@@ -239,7 +240,67 @@ async function mediaReply(event,env,platform,switchable){
     return renderResponse(out,platform,switchable);
   }catch{return say(uploading?"附件處理結果尚未確認，請輸入「交作業」核對，勿重複傳送。":"附件暫時無法讀取，未送往作業後端。");}
 }
+// Group mode uses an explicit term prefix and never reads or updates the private route.
+const GROUP_ID=/^C[0-9a-f]{32}$/;
+function groupEnabled(env,id){
+  return String(env.LINE_GROUP_IDS||"").split(/[\s,;]+/).includes(id);
+}
+function groupResult(message,platform,buttons=[]){
+  return result("目前系統："+PLATFORMS[platform].name+"（群組）\n"+message,buttons,"",platform,false);
+}
+async function handleGroupEvent(event,env){
+  const source=event.source;
+  if(event.mode==="standby"||event.type!=="message"||event.message?.type!=="text"||
+     !ID.test(source.userId||"")||!GROUP_ID.test(source.groupId||"")||
+     typeof event.replyToken!=="string"||!event.replyToken||!Number.isSafeInteger(event.timestamp))return;
+  const raw=String(event.message.text||"").trim();
+  let reply;
+  if(raw==="群組代碼"&&source.userId===env.LINE_TEST_USER_ID){
+    reply=result("此群組代碼：\n"+source.groupId+"\n請由管理員設定 LINE_GROUP_IDS。",[],"",null,false);
+  }else{
+    const m=/^(00|16|17)(?:期)?(?:[ \t\u3000]+|[｜|][ \t\u3000]*)([\s\S]+)$/.exec(raw);
+    const cn=/^(十六期|十七期|崇華十六期|崇華十七期)(?:[ \t\u3000]+|[｜|][ \t\u3000]*)([\s\S]+)$/.exec(raw);
+    if(!m&&!cn)return;
+    const platform=m?m[1]:cn[1].includes("十六")?"16":"17";
+    let text=(m||cn)[2].trim().replace(/^[｜|][ \t\u3000]*/,"");
+    if(!text)return;
+    if(/^(00|16|17)(?:期)?(?:[ \t\u3000]+|[｜|])/.test(text))return; // One term per message; never route ambiguous reports.
+    if(!groupEnabled(env,source.groupId)){
+      if(source.userId!==env.LINE_TEST_USER_ID)return;
+      reply=groupResult("此群組尚未授權。請先設定群組代碼。",platform);
+    }else if(!canPlatform(event,env,platform)){
+      reply=groupResult("此班期尚未開放，未送出。",platform);
+    }else if(text.length>3000){
+      reply=groupResult("訊息太長，請縮短後重試。",platform);
+    }else{
+      const aliases={"加分統計":"加分圖表","出席統計":"出席圖表","作業統計":"作業圖表","未繳作業":"未交名單"};
+      if(Object.prototype.hasOwnProperty.call(aliases,text))text=aliases[text];
+      try{
+        const r=await bridgeRequest(event,env,text,platform,{groupId:source.groupId});
+        if(r.groupMode!==true)throw Error("group backend not ready");
+        if(r.silent===true)return;
+        const prefix="目前系統："+PLATFORMS[platform].name+"（群組）\n";
+        reply=await renderRichResponse({...r,message:prefix+r.message,chartTitle:r.chartTitle?prefix+r.chartTitle:r.chartTitle},platform,false,env,event.__imageOrigin);
+        // A generated chart has no Flex title, so label the term in a separate message.
+        if(reply?.messages?.length===1&&reply.messages[0].type==="image")reply.messages.unshift({type:"text",text:prefix+"加分統計"});
+      }catch{
+        reply=groupResult(/^(確認|確認作業|確認設定作業) /.test(text)?"操作結果尚未確認，請先查詢正式網站，勿重複送出。":"群組操作尚未完成，請確認此班期後端已更新並開放。",platform);
+      }
+    }
+  }
+  if(reply)await sendLineReply(event,env,reply);
+}
+async function sendLineReply(event,env,reply){
+  try{
+    const res=await fetch("https://api.line.me/v2/bot/message/reply",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+env.LINE_CHANNEL_ACCESS_TOKEN},body:JSON.stringify({replyToken:event.replyToken,messages:reply.messages})});
+    if(res.status===400){
+      const fallback=await fetch("https://api.line.me/v2/bot/message/reply",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+env.LINE_CHANNEL_ACCESS_TOKEN},body:JSON.stringify({replyToken:event.replyToken,messages:reply.fallback})});
+      if(!fallback.ok)console.warn("LINE group fallback rejected; HTTP",fallback.status);
+    }else if(!res.ok)console.warn("LINE group reply rejected; HTTP",res.status);
+  }catch{console.warn("LINE group reply network failure");}
+}
 async function handleEvent(event,env){
+  if(event?.source?.type==="group")return handleGroupEvent(event,env);
   if(event?.source?.type!=="user"||!ID.test(event.source.userId||"")||event.mode==="standby"||typeof event.replyToken!=="string"||!event.replyToken||!Number.isSafeInteger(event.timestamp))return;
   const choices=available(event,env);if(!choices.length)return;
   let reply,platform=null,switchable=false;
@@ -315,7 +376,7 @@ export default {
   async fetch(request,env,ctx){
     const path=new URL(request.url).pathname;
     const response=(text,status=200)=>new Response(text,{status,headers:{"Cache-Control":"no-store","Content-Type":"text/plain; charset=utf-8"}});
-    if(request.method==="GET"&&path==="/")return response("Chung Hua LINE multi-platform 00/16/17 routing r1");
+    if(request.method==="GET"&&path==="/")return response("Chung Hua LINE multi-platform 00/16/17 routing group-r1");
     if(request.method==='GET'&&path.startsWith('/line-image/'))return serveReplyImage(path,env);
     if(path!=="/webhook")return response("Not found",404);
     if(request.method!=="POST")return response("Method not allowed",405);
